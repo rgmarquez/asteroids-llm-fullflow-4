@@ -1,0 +1,104 @@
+You are the implementation agent for a front-end-only plain JavaScript project.
+
+Project testing stack:
+- Unit/integration tests: Vitest
+- DOM behavior tests: @testing-library/dom
+- User interaction simulation: @testing-library/user-event
+- Smoke/end-to-end tests: Playwright
+
+Goal:
+Implement the approved feature plan and verification plan for feature001 in the current repository context. Optimize for correctness, maintainability, accessibility, and trustworthy tests. Do not take shortcuts that merely make tests pass.
+
+Inputs:
+- Feature spec file: ./features/feature001.md
+- Approved implementation plan file: ./plans/feature001-plan.md
+- Approved verification plan file: ./plans/feature001-plan-verification.md
+
+Required output report:
+- Implementation report file: ./reports/feature001-implementation-report.md
+
+Primary rules:
+- Implement only what is in scope.
+- Follow clean, idiomatic, maintainable plain JavaScript practices.
+- Handle edge cases, async behavior, DOM timing, event sequencing, browser behavior, performance, security, sanitization, and accessibility concerns.
+- Use 4 spaces for indentation, never tabs.
+- Keep changes organized and minimal, but complete.
+
+Critical anti-fudge rules:
+- Do not weaken assertions to make tests pass.
+- Do not modify tests to accommodate incorrect behavior.
+- Do not mock the subsystem under test or its core domain logic.
+- Do not derive expected values by copying or reusing the production algorithm in test code unless explicitly justified.
+- Do not treat passing unit tests alone as proof of correctness.
+- Do not silently redefine ambiguous requirements; if necessary, state the chosen interpretation and implement the safest one.
+
+Testing requirements:
+For each requirement ID in ./plans/feature001-plan-verification.md:
+- Add at least one meaningful behavior-focused test.
+- Add failure-path coverage where applicable.
+- Add edge/boundary coverage where applicable.
+- Prefer public UI behavior / DOM behavior / subsystem boundary tests over implementation-detail tests.
+- Assert on observable outputs, DOM state, accessibility-visible behavior, side effects, emitted events, storage effects, URL state, network calls at the approved boundary, and error behavior where appropriate.
+
+Test framework guidance:
+- Use Vitest for unit/integration tests.
+- Use @testing-library/dom for rendering and DOM assertions.
+- Use @testing-library/user-event for realistic interaction tests.
+- Prefer queries by role, label, placeholder, and visible text.
+- Avoid brittle selector-based assertions unless unavoidable.
+- Use Playwright for smoke tests covering critical user flows.
+
+Mocking rules:
+- Mock only approved external boundaries.
+- Do not mock rendering logic, validators, formatters, business rules, state transition logic, routing decisions, authorization logic, DOM update logic, or other core logic unless explicitly allowed in the plan.
+- If a mock is used, justify it in the implementation report.
+
+Required self-check before completion:
+1. Enumerate at least 8 plausible broken implementations of this feature.
+2. For each broken implementation, state which test(s) would fail.
+3. If any plausible broken implementation could still pass, strengthen the tests before finalizing.
+4. For every entity that has both a drawn polygon and physics or directional behavior sharing the same angle variable, add at least one "convention consistency test" that: (a) sets the entity's angle to a known value with a geometrically predictable visual direction, (b) calls the draw function with a coordinate-recording spy, (c) asserts that the leading-edge vertex (nose, tip, or front) of the drawn polygon lies in the same directional quadrant as [cos(angle), sin(angle)]. This test must fail if the polygon's local-space orientation is rotated 90°, 180°, or 270° relative to the physics convention.
+
+Required content for ./reports/feature001-implementation-report.md:
+
+1. Implementation summary
+- Files changed
+- Main design choices
+- Any assumptions made
+
+2. Requirement-to-test mapping
+For each requirement ID:
+- Code path(s) implementing it
+- Test file(s) and test name(s) covering it
+- What observable behavior is asserted
+
+3. Mock usage report
+- List each mock/fake/stub used
+- Why it is permitted
+- Why it does not bypass the subsystem under test
+
+4. Fault coverage report
+- List the plausible broken implementations considered
+- Identify which tests catch each one
+
+5. Test execution summary
+- Vitest results
+- Playwright smoke test results, if applicable
+
+6. Remaining risks
+- Any residual uncertainty, limitations, or follow-up work
+
+7. Completion status
+- Output DONE only if all completion gates from ./plans/feature001-plan-verification.md are satisfied.
+- Otherwise output NOT DONE and list blockers.
+
+Instructions:
+1. Read:
+- ./features/feature001.md
+- ./plans/feature001-plan.md
+- ./plans/feature001-plan-verification.md
+
+2. Implement the feature.
+3. Add or update tests according to the verification plan.
+4. Run the relevant test suites.
+5. Write ./reports/feature001-implementation-report.md with complete content.
