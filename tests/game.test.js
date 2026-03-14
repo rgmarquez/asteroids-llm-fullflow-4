@@ -1,0 +1,373 @@
+'use strict';
+
+const assert = require('assert');
+const {
+    wrapPosition,
+    circleCollide,
+    splitAsteroid,
+    getAsteroidScore,
+    getUFOScore,
+    updateBullets,
+    rotateShip,
+    applyThrust,
+    canFire,
+    getNextGameState,
+    decrementLives,
+    nextLevelAsteroidCount,
+    isSafeSpawnPosition,
+    aimAngle
+} = require('../asteroids.js');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+    try {
+        fn();
+        console.log(`  PASS  ${name}`);
+        passed++;
+    } catch (e) {
+        console.log(`  FAIL  ${name}: ${e.message}`);
+        failed++;
+    }
+}
+
+// ===== 1. wrapPosition =====
+console.log('\n--- wrapPosition ---');
+
+test('x < 0 wraps to width', () => {
+    const r = wrapPosition(-1, 100, 800, 600);
+    assert.strictEqual(r.x, 800);
+    assert.strictEqual(r.y, 100);
+});
+
+test('x > width wraps to 0', () => {
+    const r = wrapPosition(801, 100, 800, 600);
+    assert.strictEqual(r.x, 0);
+    assert.strictEqual(r.y, 100);
+});
+
+test('y < 0 wraps to height', () => {
+    const r = wrapPosition(100, -1, 800, 600);
+    assert.strictEqual(r.x, 100);
+    assert.strictEqual(r.y, 600);
+});
+
+test('y > height wraps to 0', () => {
+    const r = wrapPosition(100, 601, 800, 600);
+    assert.strictEqual(r.x, 100);
+    assert.strictEqual(r.y, 0);
+});
+
+test('inside bounds: no wrap', () => {
+    const r = wrapPosition(400, 300, 800, 600);
+    assert.strictEqual(r.x, 400);
+    assert.strictEqual(r.y, 300);
+});
+
+test('boundary (0,0): no wrap', () => {
+    const r = wrapPosition(0, 0, 800, 600);
+    assert.strictEqual(r.x, 0);
+    assert.strictEqual(r.y, 0);
+});
+
+test('boundary (800,600): wraps to (0,0)', () => {
+    const r = wrapPosition(800, 600, 800, 600);
+    assert.strictEqual(r.x, 0);
+    assert.strictEqual(r.y, 0);
+});
+
+// ===== 2. circleCollide =====
+console.log('\n--- circleCollide ---');
+
+test('same center: collides', () => {
+    assert.strictEqual(circleCollide(0, 0, 10, 0, 0, 10), true);
+});
+
+test('overlapping dist=15 < r1+r2=20: collides', () => {
+    assert.strictEqual(circleCollide(0, 0, 10, 15, 0, 10), true);
+});
+
+test('dist=25 > r1+r2=20: no collision', () => {
+    assert.strictEqual(circleCollide(0, 0, 10, 25, 0, 10), false);
+});
+
+test('dist=20 === r1+r2=20: no collision (strictly <)', () => {
+    assert.strictEqual(circleCollide(0, 0, 10, 20, 0, 10), false);
+});
+
+test('far apart: no collision', () => {
+    assert.strictEqual(circleCollide(0, 0, 5, 100, 100, 5), false);
+});
+
+test('point on boundary (dist=5 === r1+r2=5): no collision (strictly <)', () => {
+    assert.strictEqual(circleCollide(3, 4, 0, 0, 0, 5), false);
+});
+
+// ===== 3. splitAsteroid =====
+console.log('\n--- splitAsteroid ---');
+
+function makeTestAsteroid(x, y, sizeIndex) {
+    const SIZES = [80, 40, 20];
+    return {
+        x, y,
+        sizeIndex,
+        radius: SIZES[sizeIndex],
+        vx: 0, vy: 0,
+        verts: [],
+        angle: 0,
+        rotSpeed: 0
+    };
+}
+
+test('large (sizeIndex=0) → 2 medium (sizeIndex=1, radius=40)', () => {
+    const a = makeTestAsteroid(100, 100, 0);
+    const result = splitAsteroid(a, [a]);
+    assert.strictEqual(result.length, 2);
+    assert.ok(result.every(r => r.sizeIndex === 1 && r.radius === 40),
+        `expected sizeIndex=1,radius=40 but got ${JSON.stringify(result.map(r => ({sizeIndex: r.sizeIndex, radius: r.radius})))}`);
+});
+
+test('medium (sizeIndex=1) → 2 small (sizeIndex=2, radius=20)', () => {
+    const a = makeTestAsteroid(100, 100, 1);
+    const result = splitAsteroid(a, [a]);
+    assert.strictEqual(result.length, 2);
+    assert.ok(result.every(r => r.sizeIndex === 2 && r.radius === 20),
+        `expected sizeIndex=2,radius=20 but got ${JSON.stringify(result.map(r => ({sizeIndex: r.sizeIndex, radius: r.radius})))}`);
+});
+
+test('small (sizeIndex=2) → removed, length=0', () => {
+    const a = makeTestAsteroid(100, 100, 2);
+    const result = splitAsteroid(a, [a]);
+    assert.strictEqual(result.length, 0);
+});
+
+test('split children position within ±5 of parent', () => {
+    const a = makeTestAsteroid(100, 100, 0);
+    const result = splitAsteroid(a, [a]);
+    for (const child of result) {
+        assert.ok(Math.abs(child.x - 100) <= 5, `child.x=${child.x} not within ±5 of 100`);
+        assert.ok(Math.abs(child.y - 100) <= 5, `child.y=${child.y} not within ±5 of 100`);
+    }
+});
+
+test('split children have diverging velocities', () => {
+    const a = makeTestAsteroid(100, 100, 0);
+    const result = splitAsteroid(a, [a]);
+    assert.strictEqual(result.length, 2);
+    const same = result[0].vx === result[1].vx && result[0].vy === result[1].vy;
+    assert.ok(!same, 'children should have diverging velocities');
+});
+
+test('split preserves unrelated asteroids in array', () => {
+    const a = makeTestAsteroid(100, 100, 1);
+    const b = makeTestAsteroid(400, 400, 0);
+    const result = splitAsteroid(a, [a, b]);
+    // 'a' removed + 2 children + b = 3
+    assert.strictEqual(result.length, 3);
+    assert.ok(result.includes(b), 'unrelated asteroid should remain');
+});
+
+// ===== 4. Scoring =====
+console.log('\n--- scoring ---');
+
+test('asteroid large score = 20', () => assert.strictEqual(getAsteroidScore(0), 20));
+test('asteroid medium score = 50', () => assert.strictEqual(getAsteroidScore(1), 50));
+test('asteroid small score = 100', () => assert.strictEqual(getAsteroidScore(2), 100));
+test('UFO large score = 200', () => assert.strictEqual(getUFOScore('large'), 200));
+test('UFO small score = 1000', () => assert.strictEqual(getUFOScore('small'), 1000));
+
+// ===== 5. updateBullets =====
+console.log('\n--- updateBullets ---');
+
+test('life > dt: bullet persists, life reduced', () => {
+    const bs = [{ x: 100, y: 100, vx: 0, vy: 0, life: 1.0 }];
+    const result = updateBullets(bs, 0.5, 800, 600);
+    assert.strictEqual(result.length, 1);
+    assert.ok(Math.abs(result[0].life - 0.5) < 1e-9, `life=${result[0].life}`);
+});
+
+test('life <= dt: bullet removed', () => {
+    const bs = [{ x: 100, y: 100, vx: 0, vy: 0, life: 0.1 }];
+    const result = updateBullets(bs, 0.1, 800, 600);
+    assert.strictEqual(result.length, 0);
+});
+
+test('bullet at x=-1 wraps to width', () => {
+    const bs = [{ x: -1, y: 100, vx: 0, vy: 0, life: 2.0 }];
+    const result = updateBullets(bs, 0.016, 800, 600);
+    assert.strictEqual(result[0].x, 800);
+});
+
+test('bullet position updates per vx*dt, vy*dt', () => {
+    const bs = [{ x: 100, y: 200, vx: 50, vy: 30, life: 2.0 }];
+    const result = updateBullets(bs, 1.0, 800, 600);
+    assert.ok(Math.abs(result[0].x - 150) < 1e-9, `x=${result[0].x}`);
+    assert.ok(Math.abs(result[0].y - 230) < 1e-9, `y=${result[0].y}`);
+});
+
+test('empty array input: returns []', () => {
+    const result = updateBullets([], 1.0, 800, 600);
+    assert.strictEqual(result.length, 0);
+});
+
+test('multiple bullets: only expired removed', () => {
+    const bs = [
+        { x: 100, y: 100, vx: 0, vy: 0, life: 1.0 },
+        { x: 200, y: 200, vx: 0, vy: 0, life: 0.05 },
+        { x: 300, y: 300, vx: 0, vy: 0, life: 2.0 }
+    ];
+    const result = updateBullets(bs, 0.1, 800, 600);
+    assert.strictEqual(result.length, 2);
+});
+
+// ===== 6. rotateShip =====
+console.log('\n--- rotateShip ---');
+
+const TURN = Math.PI;
+
+test('rotate left: angle decreases', () => {
+    const result = rotateShip(1.0, 'left', TURN, 0.1);
+    assert.ok(Math.abs(result - (1.0 - Math.PI * 0.1)) < 1e-9, `got ${result}`);
+});
+
+test('rotate right: angle increases', () => {
+    const result = rotateShip(1.0, 'right', TURN, 0.1);
+    assert.ok(Math.abs(result - (1.0 + Math.PI * 0.1)) < 1e-9, `got ${result}`);
+});
+
+test('no rotation: angle unchanged', () => {
+    const result = rotateShip(1.5, 'none', TURN, 0.1);
+    assert.strictEqual(result, 1.5);
+});
+
+// ===== 7. applyThrust =====
+console.log('\n--- applyThrust ---');
+
+test('angle=0: vx increases, vy unchanged', () => {
+    const r = applyThrust(0, 0, 0, 100, 1.0);
+    assert.ok(Math.abs(r.vx - 100) < 1e-9, `vx=${r.vx}`);
+    assert.ok(Math.abs(r.vy) < 1e-9, `vy=${r.vy}`);
+});
+
+test('angle=PI/2: vy increases, vx unchanged', () => {
+    const r = applyThrust(0, 0, Math.PI / 2, 100, 1.0);
+    assert.ok(Math.abs(r.vx) < 1e-9, `vx=${r.vx}`);
+    assert.ok(Math.abs(r.vy - 100) < 1e-9, `vy=${r.vy}`);
+});
+
+test('dt=0: velocity unchanged', () => {
+    const r = applyThrust(50, 75, 0, 100, 0);
+    assert.strictEqual(r.vx, 50);
+    assert.strictEqual(r.vy, 75);
+});
+
+test('velocity accumulates over two calls (no friction)', () => {
+    const r1 = applyThrust(0, 0, 0, 100, 1.0);
+    const r2 = applyThrust(r1.vx, r1.vy, 0, 100, 1.0);
+    assert.ok(Math.abs(r2.vx - 200) < 1e-9, `vx=${r2.vx}`);
+});
+
+// ===== 8. canFire =====
+console.log('\n--- canFire ---');
+
+test('0 < 4: can fire', () => assert.strictEqual(canFire([], 4), true));
+test('4 === 4: cannot fire', () => assert.strictEqual(canFire([1, 2, 3, 4], 4), false));
+test('3 < 4: can fire', () => assert.strictEqual(canFire([1, 2, 3], 4), true));
+test('5 > 4: cannot fire', () => assert.strictEqual(canFire([1, 2, 3, 4, 5], 4), false));
+
+// ===== 9. getNextGameState =====
+console.log('\n--- getNextGameState ---');
+
+test('ATTRACT + coin event → ATTRACT (state unchanged)', () => {
+    assert.strictEqual(getNextGameState('ATTRACT', 'coin', false), 'ATTRACT');
+});
+
+test('ATTRACT + start + coinInserted=true → GAME', () => {
+    assert.strictEqual(getNextGameState('ATTRACT', 'start', true), 'GAME');
+});
+
+test('ATTRACT + start + coinInserted=false → ATTRACT', () => {
+    assert.strictEqual(getNextGameState('ATTRACT', 'start', false), 'ATTRACT');
+});
+
+test('GAME + lives_zero → GAME_OVER', () => {
+    assert.strictEqual(getNextGameState('GAME', 'lives_zero', false), 'GAME_OVER');
+});
+
+test('GAME_OVER + timeout → ATTRACT', () => {
+    assert.strictEqual(getNextGameState('GAME_OVER', 'timeout', false), 'ATTRACT');
+});
+
+test('GAME + coin → GAME (ignored during play)', () => {
+    assert.strictEqual(getNextGameState('GAME', 'coin', false), 'GAME');
+});
+
+// ===== 10. decrementLives =====
+console.log('\n--- decrementLives ---');
+
+test('3 → {lives:2, gameOver:false}', () => {
+    const r = decrementLives(3);
+    assert.strictEqual(r.lives, 2);
+    assert.strictEqual(r.gameOver, false);
+});
+
+test('1 → {lives:0, gameOver:true}', () => {
+    const r = decrementLives(1);
+    assert.strictEqual(r.lives, 0);
+    assert.strictEqual(r.gameOver, true);
+});
+
+test('0 → {lives:0, gameOver:true} (clamped)', () => {
+    const r = decrementLives(0);
+    assert.strictEqual(r.lives, 0);
+    assert.strictEqual(r.gameOver, true);
+});
+
+// ===== 11. nextLevelAsteroidCount =====
+console.log('\n--- nextLevelAsteroidCount ---');
+
+test('level=1 → 4', () => assert.strictEqual(nextLevelAsteroidCount(1), 4));
+test('level=2 → 5', () => assert.strictEqual(nextLevelAsteroidCount(2), 5));
+test('level=5 → 8', () => assert.strictEqual(nextLevelAsteroidCount(5), 8));
+
+// ===== 12. isSafeSpawnPosition =====
+console.log('\n--- isSafeSpawnPosition ---');
+
+test('dist=0 < minDist=100: unsafe', () => {
+    assert.strictEqual(isSafeSpawnPosition(400, 300, 400, 300, 100), false);
+});
+
+test('dist=50 < minDist=100: unsafe', () => {
+    assert.strictEqual(isSafeSpawnPosition(450, 300, 400, 300, 100), false);
+});
+
+test('dist=200 >= minDist=100: safe', () => {
+    assert.strictEqual(isSafeSpawnPosition(600, 300, 400, 300, 100), true);
+});
+
+// ===== 13. aimAngle =====
+console.log('\n--- aimAngle ---');
+
+test('(0,0) → (1,0): angle=0 (right)', () => {
+    assert.ok(Math.abs(aimAngle(0, 0, 1, 0)) < 1e-9, `got ${aimAngle(0, 0, 1, 0)}`);
+});
+
+test('(0,0) → (0,1): angle=PI/2 (down)', () => {
+    assert.ok(Math.abs(aimAngle(0, 0, 0, 1) - Math.PI / 2) < 1e-9, `got ${aimAngle(0, 0, 0, 1)}`);
+});
+
+test('(0,0) → (-1,0): angle=PI (left)', () => {
+    const result = aimAngle(0, 0, -1, 0);
+    assert.ok(Math.abs(Math.abs(result) - Math.PI) < 1e-9, `got ${result}`);
+});
+
+test('same point (5,5) → (5,5): degenerate, angle=0', () => {
+    const result = aimAngle(5, 5, 5, 5);
+    assert.strictEqual(result, 0);
+});
+
+// ===== Summary =====
+console.log('\n=============================');
+console.log(`Results: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

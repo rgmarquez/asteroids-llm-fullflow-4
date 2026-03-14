@@ -1,0 +1,11 @@
+{
+  "name": "asteroids-clone",
+  "version": "1.0.0",
+  "description": "Browser-based Asteroids (1979) clone",
+  "main": "asteroids.js",
+  "scripts": {
+    "test": "node tests/game.test.js",
+    "serve": "python3 -m http.server 8100"
+  },
+  "license": "MIT"
+}
