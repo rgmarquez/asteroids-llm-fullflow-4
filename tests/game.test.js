@@ -41,6 +41,10 @@ const {
     calcLightningJaggedVerts,
     canFireLightning,
     findLightningTargets,
+    generateSwarmAsteroidVerts,
+    calcSwarmMemberOffsets,
+    getSwarmMemberScore,
+    shouldSpawnSwarm,
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -1681,6 +1685,224 @@ test('integration: getLightningChargeAfterKill accumulates charge correctly over
     // 11th kill: already at max, charge must remain capped
     charge = getLightningChargeAfterKill(charge, true);
     assert.strictEqual(charge, 100, 'charge must remain capped at 100 after 11th kill');
+});
+
+// ===== Feature 011 — Asteroid Swarm Waves =====
+console.log('\n--- generateSwarmAsteroidVerts ---');
+
+test('member radius 8: returns 5 vertices', () => {
+    const v = generateSwarmAsteroidVerts(8);
+    assert.strictEqual(v.length, 5);
+});
+
+test('leader radius 12: returns 5 vertices', () => {
+    const v = generateSwarmAsteroidVerts(12);
+    assert.strictEqual(v.length, 5);
+});
+
+test('vertices have numeric x and y', () => {
+    const v = generateSwarmAsteroidVerts(8);
+    for (const vert of v) {
+        assert.ok(typeof vert.x === 'number' && typeof vert.y === 'number');
+    }
+});
+
+test('vertex radii near 8 (within ±10%)', () => {
+    const v = generateSwarmAsteroidVerts(8);
+    for (const vert of v) {
+        const r = Math.hypot(vert.x, vert.y);
+        assert.ok(r >= 7.2 && r <= 8.8, `radius=${r} not in [7.2,8.8]`);
+    }
+});
+
+test('vertex radii near 12 (within ±10%)', () => {
+    const v = generateSwarmAsteroidVerts(12);
+    for (const vert of v) {
+        const r = Math.hypot(vert.x, vert.y);
+        assert.ok(r >= 10.8 && r <= 13.2, `radius=${r} not in [10.8,13.2]`);
+    }
+});
+
+console.log('\n--- calcSwarmMemberOffsets ---');
+
+test('returns count elements', () => {
+    assert.strictEqual(calcSwarmMemberOffsets('line', 8, 0).length, 8);
+    assert.strictEqual(calcSwarmMemberOffsets('v', 9, 0).length, 9);
+    assert.strictEqual(calcSwarmMemberOffsets('circle', 10, 0).length, 10);
+});
+
+test('index 0 always at (0,0) for all patterns', () => {
+    for (const p of ['line', 'v', 'circle']) {
+        const offsets = calcSwarmMemberOffsets(p, 8, 0);
+        assert.ok(Math.abs(offsets[0].x) < 1e-9 && Math.abs(offsets[0].y) < 1e-9,
+            `${p}: leader offset should be (0,0), got (${offsets[0].x},${offsets[0].y})`);
+    }
+});
+
+test('line pattern travelAngle=0: index 1 x≈-25, y≈0', () => {
+    const offsets = calcSwarmMemberOffsets('line', 5, 0);
+    assert.ok(Math.abs(offsets[1].x - (-25)) < 0.01, `x=${offsets[1].x}`);
+    assert.ok(Math.abs(offsets[1].y) < 0.01, `y=${offsets[1].y}`);
+});
+
+test('line pattern travelAngle=0: index 2 x≈-50, y≈0', () => {
+    const offsets = calcSwarmMemberOffsets('line', 5, 0);
+    assert.ok(Math.abs(offsets[2].x - (-50)) < 0.01, `x=${offsets[2].x}`);
+    assert.ok(Math.abs(offsets[2].y) < 0.01, `y=${offsets[2].y}`);
+});
+
+test('circle pattern: non-leader offsets have radius≈40', () => {
+    const offsets = calcSwarmMemberOffsets('circle', 9, 0);
+    for (let i = 1; i < offsets.length; i++) {
+        const r = Math.hypot(offsets[i].x, offsets[i].y);
+        assert.ok(Math.abs(r - 40) < 0.01, `member ${i} radius=${r}`);
+    }
+});
+
+test('v-formation: non-leader members are behind leader (negative x when travelAngle=0)', () => {
+    const offsets = calcSwarmMemberOffsets('v', 7, 0);
+    for (let i = 1; i < offsets.length; i++) {
+        assert.ok(offsets[i].x < 0, `member ${i} x=${offsets[i].x} should be negative (trailing) when travelAngle=0`);
+    }
+});
+
+console.log('\n--- getSwarmMemberScore ---');
+
+test('leader score = 500', () => {
+    assert.strictEqual(getSwarmMemberScore(true), 500);
+});
+
+test('member score = 150', () => {
+    assert.strictEqual(getSwarmMemberScore(false), 150);
+});
+
+console.log('\n--- shouldSpawnSwarm ---');
+
+test('all conditions met: returns true', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.10, false, false, true), true);
+});
+
+test('level 3 (below min 4): returns false', () => {
+    assert.strictEqual(shouldSpawnSwarm(3, 0.10, false, false, true), false);
+});
+
+test('has active swarm: returns false', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.10, true, false, true), false);
+});
+
+test('boss wave active: returns false', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.10, false, true, true), false);
+});
+
+test('timer not ready: returns false', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.10, false, false, false), false);
+});
+
+test('roll 0.35 >= 0.30: returns false', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.35, false, false, true), false);
+});
+
+test('roll exactly 0.30: returns false (strict <)', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.30, false, false, true), false);
+});
+
+test('roll 0.299: returns true', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.299, false, false, true), true);
+});
+
+test('high level 10 with valid conditions: returns true', () => {
+    assert.strictEqual(shouldSpawnSwarm(10, 0.10, false, false, true), true);
+});
+
+// --- generateSwarmAsteroidVerts additional ---
+test('vertices angularly distributed ~2π/5 apart', () => {
+    const v = generateSwarmAsteroidVerts(8);
+    for (let i = 0; i < v.length; i++) {
+        const a1 = Math.atan2(v[i].y, v[i].x);
+        const a2 = Math.atan2(v[(i + 1) % v.length].y, v[(i + 1) % v.length].x);
+        let diff = a2 - a1;
+        if (diff < 0) diff += 2 * Math.PI;
+        assert.ok(Math.abs(diff - 2 * Math.PI / 5) < 0.05, `angle diff=${diff}`);
+    }
+});
+
+test('radius=0: still returns 5 vertices', () => {
+    assert.strictEqual(generateSwarmAsteroidVerts(0).length, 5);
+});
+
+test('negative radius: still returns 5 vertices', () => {
+    assert.strictEqual(generateSwarmAsteroidVerts(-1).length, 5);
+});
+
+test('null radius: still returns 5 vertices', () => {
+    assert.strictEqual(generateSwarmAsteroidVerts(null).length, 5);
+});
+
+// --- calcSwarmMemberOffsets additional ---
+test('line pattern travelAngle=PI/2: index 1 x≈0, y≈-25', () => {
+    const o = calcSwarmMemberOffsets('line', 3, Math.PI / 2);
+    assert.ok(Math.abs(o[1].x) < 0.01, `x=${o[1].x}`);
+    assert.ok(Math.abs(o[1].y - (-25)) < 0.01, `y=${o[1].y}`);
+});
+
+test('v-formation: paired wing members mirror y offsets', () => {
+    const o = calcSwarmMemberOffsets('v', 5, 0);
+    assert.ok(Math.abs(Math.abs(o[1].y) - Math.abs(o[2].y)) < 0.01,
+        `|o[1].y|=${Math.abs(o[1].y)} vs |o[2].y|=${Math.abs(o[2].y)}`);
+});
+
+test('circle pattern count=9: members evenly spaced (2π/8 apart)', () => {
+    const o = calcSwarmMemberOffsets('circle', 9, 0);
+    for (let i = 1; i < 8; i++) {
+        const a1 = Math.atan2(o[i].y, o[i].x);
+        const a2 = Math.atan2(o[i + 1].y, o[i + 1].x);
+        let diff = a2 - a1;
+        if (diff < 0) diff += 2 * Math.PI;
+        assert.ok(Math.abs(diff - 2 * Math.PI / 8) < 0.01, `step ${i} diff=${diff}`);
+    }
+});
+
+test('count=0: returns empty array', () => {
+    assert.strictEqual(calcSwarmMemberOffsets('line', 0, 0).length, 0);
+});
+
+test('count=1: returns only leader at (0,0)', () => {
+    const o = calcSwarmMemberOffsets('line', 1, 0);
+    assert.strictEqual(o.length, 1);
+    assert.ok(Math.abs(o[0].x) < 1e-9 && Math.abs(o[0].y) < 1e-9);
+});
+
+test('unknown pattern: falls through to circle behavior (non-leader at radius≈40)', () => {
+    const o = calcSwarmMemberOffsets('unknown', 3, 0);
+    assert.strictEqual(o.length, 3);
+    const r = Math.hypot(o[1].x, o[1].y);
+    assert.ok(Math.abs(r - 40) < 0.01, `radius=${r}`);
+});
+
+// --- getSwarmMemberScore additional ---
+test('null input: returns member score (150)', () => {
+    assert.strictEqual(getSwarmMemberScore(null), 150);
+});
+
+test('undefined input: returns member score (150)', () => {
+    assert.strictEqual(getSwarmMemberScore(undefined), 150);
+});
+
+test('0 input: returns member score (150)', () => {
+    assert.strictEqual(getSwarmMemberScore(0), 150);
+});
+
+// --- shouldSpawnSwarm additional ---
+test('roll=0.0: returns true', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, 0.00, false, false, true), true);
+});
+
+test('roll < 0: returns true (below threshold)', () => {
+    assert.strictEqual(shouldSpawnSwarm(4, -0.01, false, false, true), true);
+});
+
+test('NaN level: returns false', () => {
+    assert.strictEqual(shouldSpawnSwarm(NaN, 0.10, false, false, true), false);
 });
 
 // ===== Final Summary =====

@@ -1,71 +1,74 @@
-# Feature 010 — Chain Lightning Weapon: Test Spec
+# Feature 011 — Swarm Waves: Test Spec
 
-All tests append to `tests/game.test.js`. DO NOT modify existing tests. Add the four new sections below the existing `// ===== Final Summary =====` block, and update the summary `console.log` to include new counts.
+## File: `tests/game.test.js`
 
-Import new exported functions at the top of the file (add to the destructuring require from `../asteroids.js`):
-```js
-getLightningChargeAfterKill,
-calcLightningJaggedVerts,
-canFireLightning,
-findLightningTargets,
+### Imports to add
+```
+generateSwarmAsteroidVerts,
+calcSwarmMemberOffsets,
+getSwarmMemberScore,
+shouldSpawnSwarm,
 ```
 
 ---
 
-## ===== 36. getLightningChargeAfterKill =====
+## Test Group: `generateSwarmAsteroidVerts`
 
-- `(0, true)` → `10`
-- `(50, true)` → `60`
-- `(90, true)` → `100` (capped at max)
-- `(100, true)` → `100` (already at max, no overflow)
-- `(99, true)` → `100` (ceiling clamp)
-- `(0, false)` → `0` (attract mode: charge unchanged)
-- `(50, false)` → `50` (attract mode: no change)
-- `(100, false)` → `100` (attract mode: no change)
-- result is always a finite number for any numeric input with `inGame=true`
-- result never exceeds 100 for any starting value `>= 0` with `inGame=true`
-- DO NOT mock `Math` or constants
+Tests: exports a compact 5-vertex polygon at given radius.
+
+- `generateSwarmAsteroidVerts(8)` returns array of exactly 5 vertices.
+- `generateSwarmAsteroidVerts(12)` returns array of exactly 5 vertices.
+- Each vertex has numeric `x` and `y` properties.
+- Vertex radius for `generateSwarmAsteroidVerts(8)` is within `[7.2, 8.8]` (±10% of 8).
+- Vertex radius for `generateSwarmAsteroidVerts(12)` is within `[10.8, 13.2]` (±10% of 12).
+- Vertices are evenly distributed angularly: consecutive angles ~2π/5 apart (±0.01 radians tolerance).
 
 ---
 
-## ===== 37. calcLightningJaggedVerts =====
+## Test Group: `calcSwarmMemberOffsets`
 
-- `count=6` → returned array has exactly 6 elements
-- `count=10` → returned array has exactly 10 elements
-- `count=1` → returned array has exactly 1 element
-- All elements have finite `x` and `y` properties
-- Horizontal segment (sx=0, sy=0, tx=100, ty=0, count=6): all `x` values are in range `(-10, 110)` (between src and tgt with slight overshoot allowed); all `y` values are in range `[-(LIGHTNING_JITTER), LIGHTNING_JITTER]` (i.e., `[-12, 12]`)
-- Vertical segment (sx=0, sy=0, tx=0, ty=100, count=6): all `y` in `(-10, 110)`; all `x` in `[-12, 12]`
-- DO NOT mock `Math.random`
-- DO NOT assert exact values (random function — check structural bounds only)
+Tests: `calcSwarmMemberOffsets(pattern, count, travelAngle)` returns correct offset array.
 
----
+**Common:**
+- Returns array of `count` elements.
+- Index 0 always has offset `{x: 0, y: 0}` (leader at origin for all patterns).
 
-## ===== 38. canFireLightning =====
+**Line pattern (travelAngle = 0):**
+- `calcSwarmMemberOffsets('line', 5, 0)`: index 1 offset.x ≈ -25 (SWARM_LINE_SPACING = 25), offset.y ≈ 0.
+- `calcSwarmMemberOffsets('line', 5, 0)`: index 2 offset.x ≈ -50, offset.y ≈ 0.
+- `calcSwarmMemberOffsets('line', 3, Math.PI/2)`: index 1 offset.x ≈ 0, offset.y ≈ -25 (traveling down, trailing is up).
 
-- `(100, false, true)` → `true`
-- `(99, false, true)` → `false` (charge one below threshold)
-- `(100, true, true)` → `false` (ship is dead)
-- `(100, false, false)` → `false` (not in GAME state)
-- `(0, false, true)` → `false` (zero charge)
-- `(0, false, false)` → `false`
-- `(100, true, false)` → `false` (dead + wrong state)
-- result is a boolean for all inputs
+**V-formation (travelAngle = 0):**
+- `calcSwarmMemberOffsets('v', 5, 0)`: members 1..4 have non-zero offsets.
+- Left/right wing members have mirror-symmetric y offsets (|y1| ≈ |y2| for paired members).
+- Members are behind the leader: all non-leader offsets have negative x when travelAngle = 0 (trailing).
+
+**Circle pattern (travelAngle = 0):**
+- `calcSwarmMemberOffsets('circle', 9, 0)`: indices 1..8 each have radius ≈ 40 (`SWARM_CIRCLE_RADIUS`). Check `Math.hypot(offset.x, offset.y) ≈ 40` within 0.01.
+- 8 circle members (indices 1..8) are evenly spaced: angle difference between consecutive members ≈ `2π/8`.
 
 ---
 
-## ===== 39. findLightningTargets =====
+## Test Group: `getSwarmMemberScore`
 
-Helper to make a minimal asteroid: `function makeLitAsteroid(x, y, id) { return { x, y, radius: 20, isUFO: false, id, sizeIndex: 0, type: 'normal' }; }`
+- `getSwarmMemberScore(true)` returns `500` (leader).
+- `getSwarmMemberScore(false)` returns `150` (member).
+- `getSwarmMemberScore(true)` is exactly `500`.
+- `getSwarmMemberScore(false)` is exactly `150`.
 
-- Empty asteroid array, no UFO → returns `[]`
-- Single asteroid at distance 200 (within `firstRange=250`), no UFO → returns array of length 1; element has `ref` equal to that asteroid object
-- Single asteroid at distance 300 (outside `firstRange=250`) → returns `[]`
-- Single asteroid at exactly `firstRange` distance → returns `[]` (exclusive, uses `<` not `<=`; verify the behavior matches circleCollide strict-less-than semantics of the codebase) — **Note**: implementation may use `<` or `<=`; document actual behavior and test consistently
-- Two asteroids: asteroid A at dist 100 (nearest), asteroid B at dist 150 from ship; both within `firstRange`. After first target is A, asteroid B at dist 50 from A (within `chainRange=150`) → both returned in order `[A, B]`
-- Greedy selection: two asteroids both within `firstRange`, one at dist 80, one at dist 200; result first element is the nearer one (dist 80)
-- UFO only, within `firstRange` → result length 1, element `isUFO === true`
-- Both asteroid and UFO within `firstRange`, UFO is nearer → first target is UFO
-- Chain capped at `maxChains=5`: set up 7 asteroids in a chain each within 150px → returns array length at most 5
-- No duplicate refs in returned array (even if chain could revisit same object)
-- DO NOT mock `circleCollide` or `Math`; use real coordinates
+---
+
+## Test Group: `shouldSpawnSwarm`
+
+Signature: `shouldSpawnSwarm(level, roll, hasActiveSwarm, isBossWave, timerReady)`
+
+- `(4, 0.10, false, false, true)` → `true` (all conditions met, roll 0.10 < 0.30).
+- `(3, 0.10, false, false, true)` → `false` (level below minimum 4).
+- `(4, 0.10, true, false, true)` → `false` (active swarm already exists).
+- `(4, 0.10, false, true, true)` → `false` (boss wave active).
+- `(4, 0.10, false, false, false)` → `false` (timer not ready / cooldown still running).
+- `(4, 0.35, false, false, true)` → `false` (roll 0.35 >= 0.30, below 30% chance).
+- `(4, 0.00, false, false, true)` → `true` (roll = 0.0, definitely spawns).
+- `(4, 0.299, false, false, true)` → `true` (roll just below threshold).
+- `(10, 0.10, false, false, true)` → `true` (high level, conditions met).
+- `(4, 0.30, false, false, true)` → `false` (roll === 0.30, not strictly less than).

@@ -216,6 +216,50 @@ const LIGHTNING_HUD_WIDTH               = 8;
 const LIGHTNING_HUD_HEIGHT              = 80;
 const LIGHTNING_HUD_PULSE_HZ            = 3;
 
+// Feature 011 — Asteroid Swarm Waves
+const SWARM_MEMBER_RADIUS           = 8;
+const SWARM_LEADER_RADIUS           = 12;
+const SWARM_SPEED_MIN               = 100;
+const SWARM_SPEED_MAX               = 140;
+const SWARM_MEMBER_COUNT_MIN        = 8;
+const SWARM_MEMBER_COUNT_MAX        = 12;
+const SWARM_SCORE_MEMBER            = 150;
+const SWARM_SCORE_LEADER            = 500;
+const SWARM_SCORE_CLEARED           = 2000;
+const SWARM_SPAWN_CHANCE            = 0.30;
+const SWARM_SPAWN_MIN_WAVE          = 4;
+const SWARM_SPAWN_DELAY             = 15;        // seconds into wave before swarm spawns
+const SWARM_SPAWN_COOLDOWN          = 10;        // seconds cooldown between swarms
+const SWARM_LINE_SPACING            = 25;        // px between members in line formation
+const SWARM_CIRCLE_RADIUS           = 40;        // px orbit radius for circle formation
+const SWARM_CIRCLE_ROT_SPEED        = 120 * Math.PI / 180;  // 120 deg/s
+const SWARM_V_ANGLE                 = 30 * Math.PI / 180;   // 30 deg trailing angle
+const SWARM_PULSE_HZ                = 2;
+const SWARM_PULSE_ALPHA_MIN         = 0.7;
+const SWARM_PULSE_ALPHA_MAX         = 1.0;
+const SWARM_SCATTER_SPEED_MIN       = 60;
+const SWARM_SCATTER_SPEED_MAX       = 120;
+const SWARM_SCATTER_TRAIL_COUNT     = 3;
+const SWARM_SCATTER_TRAIL_LIFE      = 0.2;
+const SWARM_SCATTER_TRAIL_DURATION  = 0.5;
+const SWARM_CLEARED_TEXT_LIFE       = 1.5;
+const SWARM_COLOR_MEMBER            = '#FF8800';
+const SWARM_COLOR_LEADER            = '#FF2200';
+const SWARM_ENTRANCE_FREQS          = [150, 155, 160];
+const SWARM_ENTRANCE_GAIN           = 0.03;
+const SWARM_ENTRANCE_FADE_IN        = 0.5;
+const SWARM_ENTRANCE_FADE_OUT       = 0.3;
+const SWARM_LEADER_NOISE_DURATION   = 0.06;
+const SWARM_LEADER_NOISE_GAIN       = 0.07;
+const SWARM_LEADER_NOISE_FREQ       = 2500;
+const SWARM_LEADER_SWEEP_DURATION   = 0.2;
+const SWARM_LEADER_SWEEP_START      = 1000;
+const SWARM_LEADER_SWEEP_END        = 200;
+const SWARM_LEADER_SWEEP_GAIN       = 0.05;
+const SWARM_CLEARED_NOTES           = [523.25, 587.33, 659.25, 783.99, 1046.5]; // C5,D5,E5,G5,C6
+const SWARM_CLEARED_NOTE_DURATION   = 0.04;
+const SWARM_CLEARED_NOTE_GAIN       = 0.06;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -270,6 +314,14 @@ let _asteroidIdCounter = 0;
 let lightningBolts = [];
 let lightningNodes = [];
 let eWasDown = false;
+
+// Feature 011 — Swarm state
+let activeSwarmFormation  = null;
+let swarmSpawnTimer       = 0;
+let swarmCooldownTimer    = 0;
+let swarmEntranceOscs     = null;
+let swarmEntranceGainNode = null;
+let swarmClearedTexts     = [];
 
 // =============================================================================
 // Audio
@@ -532,6 +584,67 @@ function playLightningSnapSound(delaySeconds) {
 
 function playLightningHarmlessSound() {
     playNoiseBurst(LIGHTNING_HARMLESS_NOISE_DURATION, LIGHTNING_HARMLESS_NOISE_GAIN);
+}
+
+// Feature 011 — Swarm audio
+function startSwarmEntranceSound() {
+    if (!audioCtx || swarmEntranceOscs) return;
+    try {
+        const gainNode = audioCtx.createGain();
+        gainNode.gain.setValueAtTime(0, audioCtx.currentTime);
+        gainNode.gain.linearRampToValueAtTime(SWARM_ENTRANCE_GAIN, audioCtx.currentTime + SWARM_ENTRANCE_FADE_IN);
+        gainNode.connect(audioCtx.destination);
+        swarmEntranceGainNode = gainNode;
+        swarmEntranceOscs = SWARM_ENTRANCE_FREQS.map(freq => {
+            const osc = audioCtx.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.value = freq;
+            osc.connect(gainNode);
+            osc.start();
+            return osc;
+        });
+    } catch (_) { swarmEntranceOscs = null; swarmEntranceGainNode = null; }
+}
+
+function stopSwarmEntranceSound() {
+    if (!swarmEntranceOscs || !audioCtx) { swarmEntranceOscs = null; swarmEntranceGainNode = null; return; }
+    try {
+        const g = swarmEntranceGainNode;
+        g.gain.setValueAtTime(g.gain.value, audioCtx.currentTime);
+        g.gain.linearRampToValueAtTime(0, audioCtx.currentTime + SWARM_ENTRANCE_FADE_OUT);
+        const oscs = swarmEntranceOscs;
+        setTimeout(() => { oscs.forEach(o => { try { o.stop(); } catch (_) {} }); }, (SWARM_ENTRANCE_FADE_OUT + 0.05) * 1000);
+    } catch (_) {}
+    swarmEntranceOscs = null;
+    swarmEntranceGainNode = null;
+}
+
+function playSwarmLeaderDestroySound() {
+    if (!audioCtx) return;
+    // White noise burst, bandpass 2500Hz
+    playNoiseBandpass(SWARM_LEADER_NOISE_DURATION, SWARM_LEADER_NOISE_GAIN, SWARM_LEADER_NOISE_FREQ);
+    // Descending sine sweep
+    try {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(SWARM_LEADER_SWEEP_START, audioCtx.currentTime);
+        osc.frequency.linearRampToValueAtTime(SWARM_LEADER_SWEEP_END, audioCtx.currentTime + SWARM_LEADER_SWEEP_DURATION);
+        gain.gain.value = SWARM_LEADER_SWEEP_GAIN;
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + SWARM_LEADER_SWEEP_DURATION);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + SWARM_LEADER_SWEEP_DURATION);
+    } catch (_) {}
+}
+
+function playSwarmClearedSound() {
+    if (!audioCtx) return;
+    SWARM_CLEARED_NOTES.forEach((freq, i) => {
+        setTimeout(() => playTone(freq, 'sine', SWARM_CLEARED_NOTE_DURATION, SWARM_CLEARED_NOTE_GAIN),
+            i * SWARM_CLEARED_NOTE_DURATION * 1000);
+    });
 }
 
 // =============================================================================
@@ -816,6 +929,100 @@ function findLightningTargets(shipX, shipY, asteroidsArr, ufoOrNull, firstRange,
     }
 
     return targets;
+}
+
+// Feature 011 — Swarm pure functions
+
+/**
+ * Generate a compact 5-vertex polygon for a swarm asteroid.
+ * @param {number} radius  base radius (8 for member, 12 for leader)
+ * @returns {{x:number, y:number}[]}
+ */
+function generateSwarmAsteroidVerts(radius) {
+    const n = 5;
+    const verts = [];
+    for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const r = radius * (1 + (Math.random() * 2 - 1) * 0.1);
+        verts.push({ x: Math.cos(a) * r, y: Math.sin(a) * r });
+    }
+    return verts;
+}
+
+/**
+ * Compute position offset vectors for each swarm member in the given formation pattern.
+ * Index 0 = leader, always at {x:0, y:0}.
+ * @param {'v'|'line'|'circle'} pattern
+ * @param {number} count  total member count including leader
+ * @param {number} travelAngle  direction of travel in radians
+ * @returns {{x:number, y:number}[]}
+ */
+function calcSwarmMemberOffsets(pattern, count, travelAngle) {
+    if (count <= 0) return [];
+    const offsets = [];
+    offsets.push({ x: 0, y: 0 });  // leader
+
+    const cos = Math.cos(travelAngle);
+    const sin = Math.sin(travelAngle);
+
+    if (pattern === 'line') {
+        for (let i = 1; i < count; i++) {
+            // Members trail directly behind the leader
+            offsets.push({ x: -i * SWARM_LINE_SPACING * cos, y: -i * SWARM_LINE_SPACING * sin });
+        }
+    } else if (pattern === 'v') {
+        // Left and right wings angled 30 deg off the trailing direction
+        const leftAngle  = travelAngle + Math.PI + SWARM_V_ANGLE;
+        const rightAngle = travelAngle + Math.PI - SWARM_V_ANGLE;
+        const leftCos  = Math.cos(leftAngle);
+        const leftSin  = Math.sin(leftAngle);
+        const rightCos = Math.cos(rightAngle);
+        const rightSin = Math.sin(rightAngle);
+        const remaining = count - 1;
+        for (let i = 0; i < remaining; i++) {
+            const step = Math.floor(i / 2) + 1;
+            if (i % 2 === 0) {
+                // left wing
+                offsets.push({ x: step * SWARM_LINE_SPACING * leftCos, y: step * SWARM_LINE_SPACING * leftSin });
+            } else {
+                // right wing
+                offsets.push({ x: step * SWARM_LINE_SPACING * rightCos, y: step * SWARM_LINE_SPACING * rightSin });
+            }
+        }
+    } else { // 'circle'
+        const n = count - 1;
+        for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2;
+            offsets.push({ x: SWARM_CIRCLE_RADIUS * Math.cos(a), y: SWARM_CIRCLE_RADIUS * Math.sin(a) });
+        }
+    }
+    return offsets;
+}
+
+/**
+ * Score for destroying a swarm member.
+ * @param {boolean} isLeader
+ * @returns {number}
+ */
+function getSwarmMemberScore(isLeader) {
+    return isLeader ? SWARM_SCORE_LEADER : SWARM_SCORE_MEMBER;
+}
+
+/**
+ * Returns true if a swarm formation should spawn.
+ * @param {number}  level
+ * @param {number}  roll          random [0,1)
+ * @param {boolean} hasActiveSwarm
+ * @param {boolean} isBossWave
+ * @param {boolean} timerReady    true when spawn timer <= 0 and cooldown <= 0
+ * @returns {boolean}
+ */
+function shouldSpawnSwarm(level, roll, hasActiveSwarm, isBossWave, timerReady) {
+    return level >= SWARM_SPAWN_MIN_WAVE &&
+           !hasActiveSwarm &&
+           !isBossWave &&
+           timerReady &&
+           roll < SWARM_SPAWN_CHANCE;
 }
 
 // =============================================================================
@@ -1194,6 +1401,166 @@ function spawnAttractAsteroids() {
 }
 
 // =============================================================================
+// Feature 011 — Swarm Formation
+// =============================================================================
+
+function spawnSwarmFormation() {
+    const edge = Math.floor(Math.random() * 4);  // 0=top, 1=bottom, 2=left, 3=right
+    let lx, ly, travelAngle;
+    if (edge === 0) {
+        lx = Math.random() * WIDTH; ly = -20;
+        travelAngle = Math.PI * 0.5 + (Math.random() - 0.5) * 0.4;
+    } else if (edge === 1) {
+        lx = Math.random() * WIDTH; ly = HEIGHT + 20;
+        travelAngle = -Math.PI * 0.5 + (Math.random() - 0.5) * 0.4;
+    } else if (edge === 2) {
+        lx = -20; ly = Math.random() * HEIGHT;
+        travelAngle = (Math.random() - 0.5) * 0.4;
+    } else {
+        lx = WIDTH + 20; ly = Math.random() * HEIGHT;
+        travelAngle = Math.PI + (Math.random() - 0.5) * 0.4;
+    }
+
+    const patterns = ['v', 'line', 'circle'];
+    const pattern  = patterns[Math.floor(Math.random() * patterns.length)];
+    const count    = SWARM_MEMBER_COUNT_MIN + Math.floor(Math.random() * (SWARM_MEMBER_COUNT_MAX - SWARM_MEMBER_COUNT_MIN + 1));
+    const speed    = SWARM_SPEED_MIN + Math.random() * (SWARM_SPEED_MAX - SWARM_SPEED_MIN);
+    const vx       = Math.cos(travelAngle) * speed;
+    const vy       = Math.sin(travelAngle) * speed;
+
+    const offsets = calcSwarmMemberOffsets(pattern, count, travelAngle);
+
+    const members = offsets.map((off, i) => ({
+        x: lx + off.x,
+        y: ly + off.y,
+        vx, vy,
+        radius: i === 0 ? SWARM_LEADER_RADIUS : SWARM_MEMBER_RADIUS,
+        isLeader: i === 0,
+        isScattered: false,
+        offsetX: off.x,
+        offsetY: off.y,
+        verts: generateSwarmAsteroidVerts(i === 0 ? SWARM_LEADER_RADIUS : SWARM_MEMBER_RADIUS),
+        scatterTrailTimer: 0
+    }));
+
+    activeSwarmFormation = {
+        members,
+        pattern,
+        travelAngle,
+        circleAngle: 0,
+        centerX: lx,
+        centerY: ly
+    };
+
+    startSwarmEntranceSound();
+}
+
+function scatterSwarm() {
+    if (!activeSwarmFormation) return;
+    for (let i = 1; i < activeSwarmFormation.members.length; i++) {
+        const m = activeSwarmFormation.members[i];
+        if (m.isScattered) continue;
+        const a     = Math.random() * Math.PI * 2;
+        const speed = SWARM_SCATTER_SPEED_MIN + Math.random() * (SWARM_SCATTER_SPEED_MAX - SWARM_SCATTER_SPEED_MIN);
+        m.vx = Math.cos(a) * speed;
+        m.vy = Math.sin(a) * speed;
+        m.isScattered = true;
+        m.scatterTrailTimer = SWARM_SCATTER_TRAIL_DURATION;
+    }
+    stopSwarmEntranceSound();
+}
+
+function checkSwarmCleared() {
+    if (!activeSwarmFormation) return;
+    if (activeSwarmFormation.members.length === 0) {
+        score += SWARM_SCORE_CLEARED;
+        swarmClearedTexts.push({
+            x: activeSwarmFormation.centerX,
+            y: activeSwarmFormation.centerY,
+            life: SWARM_CLEARED_TEXT_LIFE,
+            maxLife: SWARM_CLEARED_TEXT_LIFE
+        });
+        playSwarmClearedSound();
+        stopSwarmEntranceSound();
+        activeSwarmFormation = null;
+        swarmCooldownTimer = SWARM_SPAWN_COOLDOWN;
+    }
+}
+
+function updateSwarmFormation(dt) {
+    if (!activeSwarmFormation) return;
+
+    const f = activeSwarmFormation;
+    const leader = f.members[0];
+
+    // Update circle rotation angle
+    if (f.pattern === 'circle') {
+        f.circleAngle += SWARM_CIRCLE_ROT_SPEED * dt;
+    }
+
+    // Determine if leader is still in formation
+    const leaderInFormation = leader && !leader.isScattered;
+
+    if (leaderInFormation && leader) {
+        // Move leader
+        leader.x += leader.vx * dt;
+        leader.y += leader.vy * dt;
+        f.centerX = leader.x;
+        f.centerY = leader.y;
+
+        // Update non-scattered members relative to leader
+        for (let i = 1; i < f.members.length; i++) {
+            const m = f.members[i];
+            if (m.isScattered) continue;
+            if (f.pattern === 'circle') {
+                const totalN = f.members.length - 1;
+                const a      = f.circleAngle + (i - 1) / totalN * Math.PI * 2;
+                m.x = leader.x + SWARM_CIRCLE_RADIUS * Math.cos(a);
+                m.y = leader.y + SWARM_CIRCLE_RADIUS * Math.sin(a);
+                m.vx = leader.vx;
+                m.vy = leader.vy;
+            } else {
+                m.x = leader.x + m.offsetX;
+                m.y = leader.y + m.offsetY;
+            }
+        }
+
+        // Check if leader exited screen
+        const margin = 30;
+        const leaderExited = leader.x < -margin || leader.x > WIDTH + margin ||
+                             leader.y < -margin || leader.y > HEIGHT + margin;
+        if (leaderExited) {
+            // Despawn all non-scattered members
+            f.members = f.members.filter(m => m.isScattered);
+            if (f.members.length === 0) {
+                stopSwarmEntranceSound();
+                activeSwarmFormation = null;
+                swarmCooldownTimer = SWARM_SPAWN_COOLDOWN;
+                return;
+            }
+        }
+    }
+
+    // Move scattered members independently, with screen wrap
+    for (const m of f.members) {
+        if (!m.isScattered) continue;
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        const w = wrapPosition(m.x, m.y, WIDTH, HEIGHT);
+        m.x = w.x; m.y = w.y;
+
+        // Orange trail particles during scatter
+        if (m.scatterTrailTimer > 0) {
+            m.scatterTrailTimer -= dt;
+            for (let k = 0; k < SWARM_SCATTER_TRAIL_COUNT; k++) {
+                allocTrailParticle(m.x, m.y, m.vx + (Math.random() - 0.5) * 20, m.vy + (Math.random() - 0.5) * 20,
+                    SWARM_COLOR_MEMBER, SWARM_SCATTER_TRAIL_LIFE);
+            }
+        }
+    }
+}
+
+// =============================================================================
 // Particle helpers
 // =============================================================================
 
@@ -1566,6 +1933,7 @@ function startGame() {
     lightningBolts = [];
     lightningNodes = [];
     eWasDown = false;
+    activeSwarmFormation = null; swarmSpawnTimer = SWARM_SPAWN_DELAY; swarmCooldownTimer = 0; swarmClearedTexts = [];
 }
 
 function resetAttract() {
@@ -1588,6 +1956,8 @@ function resetAttract() {
     lightningBolts = [];
     lightningNodes = [];
     eWasDown = false;
+    if (swarmEntranceOscs) stopSwarmEntranceSound();
+    activeSwarmFormation = null; swarmSpawnTimer = 0; swarmCooldownTimer = 0; swarmClearedTexts = [];
     if (saucerInt) stopSaucerSound();
     spawnAttractAsteroids();
 }
@@ -1793,11 +2163,33 @@ function update(dt) {
     updateLightningBolts(dt);
     updateLightningNodes(dt);
 
+    // Feature 011: swarm spawn timer and update
+    if (activeSwarmFormation) {
+        updateSwarmFormation(dt);
+    } else {
+        swarmSpawnTimer    = Math.max(0, swarmSpawnTimer    - dt);
+        swarmCooldownTimer = Math.max(0, swarmCooldownTimer - dt);
+        const isBossWave = (typeof ufo !== 'undefined' && ufo && ufo.isBoss) ? true : false;
+        if (shouldSpawnSwarm(level, Math.random(), false, isBossWave, swarmSpawnTimer <= 0 && swarmCooldownTimer <= 0)) {
+            spawnSwarmFormation();
+        }
+    }
+    // Update cleared texts even when no active formation
+    for (let i = swarmClearedTexts.length - 1; i >= 0; i--) {
+        swarmClearedTexts[i].life -= dt;
+        swarmClearedTexts[i].y   -= 30 * dt;
+        if (swarmClearedTexts[i].life <= 0) swarmClearedTexts.splice(i, 1);
+    }
+
     // Level complete when all asteroids cleared
     if (asteroids.length === 0) {
         level++;
         if (ufo) { stopSaucerSound(); ufo = null; }
         ufoSpawnTimer = UFO_SPAWN_MIN;
+        // Feature 011: reset swarm spawn timer for new wave
+        activeSwarmFormation = null;
+        swarmSpawnTimer      = SWARM_SPAWN_DELAY;
+        swarmCooldownTimer   = 0;
         const sx = ship && !ship.dead ? ship.x : WIDTH  / 2;
         const sy = ship && !ship.dead ? ship.y : HEIGHT / 2;
         spawnAsteroids(nextLevelAsteroidCount(level), 0, sx, sy);
@@ -2306,6 +2698,62 @@ function checkCollisions() {
         }
     }
 
+    // Feature 011: Ship bullets → swarm members
+    if (activeSwarmFormation) {
+        const swarmMembers = activeSwarmFormation.members;
+        for (let bi = bullets.length - 1; bi >= 0; bi--) {
+            const b = bullets[bi];
+            let hit = false;
+            for (let mi = swarmMembers.length - 1; mi >= 0; mi--) {
+                const m = swarmMembers[mi];
+                if (!circleCollide(b.x, b.y, 2, m.x, m.y, m.radius)) continue;
+                score += getSwarmMemberScore(m.isLeader);
+                if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
+                spawnAsteroidExplosion(m.x, m.y);
+                spawnAsteroidTrail(m.x, m.y, 2);
+                spawnKillFlashVFX(m.x, m.y, 2, m.verts, 0);
+                triggerShake(SHAKE_SMALL);
+                if (m.isLeader) {
+                    scatterSwarm();
+                    playSwarmLeaderDestroySound();
+                }
+                swarmMembers.splice(mi, 1);
+                bullets.splice(bi, 1);
+                hit = true;
+                checkSwarmCleared();
+                break;
+            }
+            if (hit) continue;
+        }
+    }
+
+    // Feature 011: Normal asteroids ↔ swarm members (mutual destruction)
+    if (activeSwarmFormation) {
+        const swarmMembers = activeSwarmFormation.members;
+        for (let ai = asteroids.length - 1; ai >= 0; ai--) {
+            const a = asteroids[ai];
+            if (a.cracking) continue;
+            let asteroidHit = false;
+            for (let mi = swarmMembers.length - 1; mi >= 0; mi--) {
+                const m = swarmMembers[mi];
+                if (!circleCollide(a.x, a.y, a.radius * 0.85, m.x, m.y, m.radius)) continue;
+                // Mutual destruction — no score for swarm member
+                if (m.isLeader) {
+                    scatterSwarm();
+                    playSwarmLeaderDestroySound();
+                }
+                swarmMembers.splice(mi, 1);
+                checkSwarmCleared();
+                asteroidHit = true;
+                spawnAsteroidExplosion(a.x, a.y);
+                spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                asteroids = splitAsteroid(a, asteroids);
+                break;
+            }
+            if (asteroidHit) { ai = Math.min(ai, asteroids.length - 1); }
+        }
+    }
+
     // Ship → asteroids / UFO / UFO bullets (only when not invincible or dead)
     if (!ship || ship.dead || ship.invincibleTimer > 0) return;
 
@@ -2326,6 +2774,20 @@ function checkCollisions() {
                 killShip();
             }
             return;
+        }
+    }
+
+    // Feature 011: Ship → swarm members
+    if (activeSwarmFormation) {
+        for (const m of activeSwarmFormation.members) {
+            if (circleCollide(ship.x, ship.y, shipR, m.x, m.y, m.radius)) {
+                if (ship.activePowerUp && ship.activePowerUp.type === 'shield') {
+                    breakShield();
+                } else {
+                    killShip();
+                }
+                return;
+            }
         }
     }
 
@@ -2447,8 +2909,67 @@ function drawGame() {
     drawAfterimageLines();
     drawLightningBolts();
     drawLightningNodes();
+    drawSwarmAsteroids();
+    drawSwarmClearedTexts();
     drawHUD();
 
+    ctx.restore();
+}
+
+function drawSwarmAsteroids() {
+    if (!activeSwarmFormation) return;
+    const pulseAlpha = SWARM_PULSE_ALPHA_MIN +
+        (SWARM_PULSE_ALPHA_MAX - SWARM_PULSE_ALPHA_MIN) *
+        (0.5 + 0.5 * Math.sin(blinkTimer * 2 * Math.PI * SWARM_PULSE_HZ));
+
+    for (const m of activeSwarmFormation.members) {
+        const color     = m.isLeader ? SWARM_COLOR_LEADER : SWARM_COLOR_MEMBER;
+        const glowAlpha = m.isLeader ? 0.25 : 0.15;
+        const lineW     = m.isLeader ? 1.5 : 1;
+
+        ctx.save();
+        ctx.translate(m.x, m.y);
+
+        // Outer glow (shape at +2px radius)
+        ctx.globalAlpha = glowAlpha;
+        ctx.strokeStyle = color;
+        ctx.lineWidth   = 1;
+        ctx.save();
+        ctx.scale((m.radius + 2) / m.radius, (m.radius + 2) / m.radius);
+        ctx.beginPath();
+        ctx.moveTo(m.verts[0].x, m.verts[0].y);
+        for (let i = 1; i < m.verts.length; i++) ctx.lineTo(m.verts[i].x, m.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+
+        // Main polygon with pulse alpha
+        ctx.globalAlpha = pulseAlpha;
+        ctx.strokeStyle = color;
+        ctx.lineWidth   = lineW;
+        ctx.beginPath();
+        ctx.moveTo(m.verts[0].x, m.verts[0].y);
+        for (let i = 1; i < m.verts.length; i++) ctx.lineTo(m.verts[i].x, m.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.restore();
+    }
+}
+
+function drawSwarmClearedTexts() {
+    if (!swarmClearedTexts || swarmClearedTexts.length === 0) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font      = '48px monospace';  // 2x HUD 24px font
+    for (const t of swarmClearedTexts) {
+        const alpha = Math.max(0, t.life / t.maxLife);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle   = SWARM_COLOR_MEMBER;
+        ctx.fillText('SWARM CLEARED', t.x, t.y);
+    }
+    ctx.globalAlpha = 1;
     ctx.restore();
 }
 
@@ -3206,5 +3727,9 @@ if (typeof module !== 'undefined') {
         calcLightningJaggedVerts,
         canFireLightning,
         findLightningTargets,
+        generateSwarmAsteroidVerts,
+        calcSwarmMemberOffsets,
+        getSwarmMemberScore,
+        shouldSpawnSwarm,
     };
 }

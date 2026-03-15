@@ -286,13 +286,68 @@ A charge-based special weapon that chains electrical bolts across multiple targe
 
 ---
 
+## Asteroid Swarm Waves
+
+Starting from wave 4, there is a 30% chance per wave that a **SwarmFormation** spawns mid-wave. At most one swarm is active at a time; swarms do not spawn during boss waves or attract mode.
+
+### Formation
+
+A SwarmFormation consists of 8–12 SwarmAsteroids plus a single SwarmLeader, entering from a random screen edge and traveling in a straight line at 100–140 px/s. Three patterns are chosen at random:
+
+| Pattern    | Layout                                                                  |
+|------------|-------------------------------------------------------------------------|
+| **Line**   | Leader at front; all others single-file behind, 25 px apart             |
+| **V**      | Leader at front; pairs of members trail on left/right wings at 30°      |
+| **Circle** | Leader at center; members orbit at 40 px radius, rotating at 120°/s    |
+
+### Scoring
+
+| Event                        | Points |
+|------------------------------|--------|
+| SwarmAsteroid destroyed      | 150    |
+| SwarmLeader destroyed        | 500    |
+| Entire swarm cleared (bonus) | +2000  |
+
+### Behaviors
+
+- **Leader destroyed →** all remaining members scatter into independent random trajectories (60–120 px/s), wrap the screen, and persist until destroyed.
+- **Whole swarm cleared →** a floating "SWARM CLEARED" text (orange, drifts up, 1.5 s fade) plus a 2000-point bonus appear at the formation's last center.
+- **Swarm exits screen →** remaining members despawn silently; no penalty.
+- **Normal asteroid/swarm collision →** both destroyed; no score awarded for the swarm asteroid.
+
+### Visuals
+
+- **SwarmAsteroid**: compact 5-vertex polygon, ~8 px radius, orange stroke (`#FF8800`), 1 px lineWidth, faint outer glow (alpha 0.15).
+- **SwarmLeader**: same shape but 12 px radius, red stroke (`#FF2200`), 1.5 px lineWidth, brighter glow (alpha 0.25).
+- All members pulse in unison (alpha 0.7 → 1.0, 2 Hz) while in formation.
+- On scatter: each member emits 3 orange trail particles for 0.5 s.
+
+### Audio
+
+| Event                 | Sound                                                                          |
+|-----------------------|--------------------------------------------------------------------------------|
+| Swarm on screen       | 3 detuned sawtooth oscillators (150/155/160 Hz), amplitude 0.03, fades in/out |
+| SwarmLeader destroyed | White-noise crack (60 ms, 2500 Hz bandpass) + descending sine sweep 1000→200 Hz |
+| Swarm cleared         | Ascending 5-note scale C5–D5–E5–G5–C6, 40 ms per note                         |
+
+### Exported Pure Functions
+
+| Function                     | Description                                                          |
+|------------------------------|----------------------------------------------------------------------|
+| `generateSwarmAsteroidVerts` | Generates a 5-vertex polygon for a swarm asteroid at given radius    |
+| `calcSwarmMemberOffsets`     | Computes per-member offset vectors for a given formation pattern     |
+| `getSwarmMemberScore`        | Returns 500 for leader, 150 for member                              |
+| `shouldSpawnSwarm`           | Returns true when all spawn conditions are satisfied                 |
+
+---
+
 ## Running Tests
 
 ```bash
 node tests/game.test.js
 ```
 
-302 tests across all gameplay systems.
+340 tests across all gameplay systems.
 
 ## File Structure
 
