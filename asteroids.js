@@ -58,6 +58,24 @@ const SHAKE_MIN             = 0.5;    // px; stop below this
 const IMPACT_FLASH_DURATION = 0.15;  // seconds
 const IMPACT_FLASH_ALPHA    = 0.3;   // starting opacity
 
+const TRAIL_POOL_SIZE = 300;
+const TRAIL_SHIP_COLORS = ['#FF6600', '#FF9900', '#FFCC00'];
+const TRAIL_SHIP_LIFE_MIN = 0.3;
+const TRAIL_SHIP_LIFE_MAX = 0.5;
+const TRAIL_SHIP_SPEED_MIN = 40;
+const TRAIL_SHIP_SPEED_MAX = 80;
+const TRAIL_SHIP_CONE = Math.PI / 6;         // 30 deg half-angle, cone opposite thrust
+const TRAIL_SHIP_COUNT = 3;
+const TRAIL_BULLET_LIFE = 0.15;
+const TRAIL_ASTEROID_COUNTS = [30, 20, 10];  // indexed by sizeIndex (large/med/small)
+const TRAIL_ASTEROID_SPEED_MIN = 20;
+const TRAIL_ASTEROID_SPEED_MAX = 100;
+const TRAIL_ASTEROID_LIFE_MIN = 0.3;
+const TRAIL_ASTEROID_LIFE_MAX = 0.8;
+const TRAIL_UFO_COUNT = 25;
+const EXPLOSION_RING_EXPAND = 200;           // px/s radius growth
+const EXPLOSION_RING_LIFE = 0.4;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -79,6 +97,10 @@ let ship            = null;
 let asteroids       = [];
 let bullets         = [];
 let particles       = [];
+let trailPool       = [];
+let trailPoolHead   = 0;
+let explosionRings  = [];
+let bulletTrailTick = 0;
 let ufo             = null;
 let ufoSpawnTimer   = 0;
 let attractAsteroids = [];
@@ -444,6 +466,11 @@ function calcShakeOffset(intensity) {
     return { ox, oy };
 }
 
+/** Returns the number of trail particles to spawn when an asteroid of sizeIndex is destroyed. */
+function getAsteroidTrailCount(sizeIndex) {
+    return TRAIL_ASTEROID_COUNTS[sizeIndex];
+}
+
 /**
  * Build the 3-bullet spread shot array from the ship's current state.
  */
@@ -636,6 +663,70 @@ function spawnShipExplosion(s) {
 }
 
 // =============================================================================
+// Trail particle helpers
+// =============================================================================
+
+function allocTrailParticle(x, y, vx, vy, color, life) {
+    const p = trailPool[trailPoolHead % TRAIL_POOL_SIZE];
+    p.x = x; p.y = y;
+    p.vx = vx; p.vy = vy;
+    p.color = color;
+    p.life = life; p.maxLife = life;
+    trailPoolHead++;
+}
+
+function spawnShipTrail(s) {
+    const rearAngle = s.angle + Math.PI;
+    const rx = s.x + Math.cos(rearAngle) * SHIP_SIZE * 0.4;
+    const ry = s.y + Math.sin(rearAngle) * SHIP_SIZE * 0.4;
+    for (let i = 0; i < TRAIL_SHIP_COUNT; i++) {
+        const spread = (Math.random() * 2 - 1) * TRAIL_SHIP_CONE;
+        const particleAngle = rearAngle + spread;
+        const speed = TRAIL_SHIP_SPEED_MIN + Math.random() * (TRAIL_SHIP_SPEED_MAX - TRAIL_SHIP_SPEED_MIN);
+        const vx = s.vx + Math.cos(particleAngle) * speed;
+        const vy = s.vy + Math.sin(particleAngle) * speed;
+        const color = TRAIL_SHIP_COLORS[Math.floor(Math.random() * TRAIL_SHIP_COLORS.length)];
+        const life = TRAIL_SHIP_LIFE_MIN + Math.random() * (TRAIL_SHIP_LIFE_MAX - TRAIL_SHIP_LIFE_MIN);
+        allocTrailParticle(rx, ry, vx, vy, color, life);
+    }
+}
+
+function spawnBulletTrail(b) {
+    const vx = (Math.random() * 2 - 1) * 5;
+    const vy = (Math.random() * 2 - 1) * 5;
+    allocTrailParticle(b.x, b.y, vx, vy, '#ffffff', TRAIL_BULLET_LIFE);
+}
+
+function spawnAsteroidTrail(x, y, sizeIndex) {
+    const count = getAsteroidTrailCount(sizeIndex);
+    for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const speed = TRAIL_ASTEROID_SPEED_MIN + Math.random() * (TRAIL_ASTEROID_SPEED_MAX - TRAIL_ASTEROID_SPEED_MIN);
+        const vx = Math.cos(a) * speed;
+        const vy = Math.sin(a) * speed;
+        const life = TRAIL_ASTEROID_LIFE_MIN + Math.random() * (TRAIL_ASTEROID_LIFE_MAX - TRAIL_ASTEROID_LIFE_MIN);
+        allocTrailParticle(x, y, vx, vy, '#CCCCCC', life);
+    }
+    if (sizeIndex === 0) spawnExplosionRing(x, y, '#ffffff');
+}
+
+function spawnUFODestructionTrail(x, y) {
+    for (let i = 0; i < TRAIL_UFO_COUNT; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const speed = TRAIL_ASTEROID_SPEED_MIN + Math.random() * (TRAIL_ASTEROID_SPEED_MAX - TRAIL_ASTEROID_SPEED_MIN);
+        const vx = Math.cos(a) * speed;
+        const vy = Math.sin(a) * speed;
+        const life = TRAIL_ASTEROID_LIFE_MIN + Math.random() * (TRAIL_ASTEROID_LIFE_MAX - TRAIL_ASTEROID_LIFE_MIN);
+        allocTrailParticle(x, y, vx, vy, '#00FF66', life);
+    }
+    spawnExplosionRing(x, y, '#00FF66');
+}
+
+function spawnExplosionRing(x, y, color) {
+    explosionRings.push({ x, y, radius: 0, color, life: EXPLOSION_RING_LIFE, maxLife: EXPLOSION_RING_LIFE });
+}
+
+// =============================================================================
 // UFO
 // =============================================================================
 
@@ -789,6 +880,14 @@ function init() {
 
     resetAttract();
 
+    trailPool = [];
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+        trailPool.push({ life: 0, maxLife: 1, x: 0, y: 0, vx: 0, vy: 0, color: '#fff' });
+    }
+    trailPoolHead = 0;
+    explosionRings = [];
+    bulletTrailTick = 0;
+
     lastTime = performance.now();
     requestAnimationFrame(loop);
 }
@@ -824,6 +923,8 @@ function update(dt) {
     updateBulletsInGame(dt);
     updateUFO(dt);
     updateParticles(dt);
+    updateTrailPool(dt);
+    updateExplosionRings(dt);
     updatePowerUpsGame(dt);
     checkCollisions();
 
@@ -880,6 +981,7 @@ function updateShip(dt) {
         const v = applyThrust(ship.vx, ship.vy, ship.angle, THRUST_ACC, dt);
         ship.vx = v.vx; ship.vy = v.vy;
         if (!wasThrusting) startThrustSound();
+        spawnShipTrail(ship);
     } else if (wasThrusting) {
         stopThrustSound();
     }
@@ -922,7 +1024,11 @@ function updateAsteroidsList(dt) {
 }
 
 function updateBulletsInGame(dt) {
+    bulletTrailTick++;
     bullets = updateBullets(bullets, dt, WIDTH, HEIGHT);
+    if (bulletTrailTick % 2 === 0) {
+        for (const b of bullets) spawnBulletTrail(b);
+    }
 }
 
 function updateParticles(dt) {
@@ -932,6 +1038,26 @@ function updateParticles(dt) {
         p.y += p.vy * dt;
         p.life -= dt;
         if (p.life <= 0) particles.splice(i, 1);
+    }
+}
+
+function updateTrailPool(dt) {
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+        const p = trailPool[i];
+        if (p && p.life > 0) {
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.life -= dt;
+        }
+    }
+}
+
+function updateExplosionRings(dt) {
+    for (let i = explosionRings.length - 1; i >= 0; i--) {
+        const ring = explosionRings[i];
+        ring.radius += EXPLOSION_RING_EXPAND * dt;
+        ring.life -= dt;
+        if (ring.life <= 0) explosionRings.splice(i, 1);
     }
 }
 
@@ -1024,6 +1150,7 @@ function checkCollisions() {
             if (circleCollide(b.x, b.y, 2, a.x, a.y, a.radius * 0.85)) {
                 score += getAsteroidScore(a.sizeIndex);
                 spawnAsteroidExplosion(a.x, a.y);
+                spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
                 playAsteroidExplosion();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 asteroids = splitAsteroid(a, asteroids);
@@ -1042,6 +1169,7 @@ function checkCollisions() {
         if (ufo && circleCollide(b.x, b.y, 2, ufo.x, ufo.y, ufoR)) {
             score += getUFOScore(ufo.size);
             spawnAsteroidExplosion(ufo.x, ufo.y);
+            spawnUFODestructionTrail(ufo.x, ufo.y);
             playAsteroidExplosion();
             triggerShake(SHAKE_UFO);
             stopSaucerSound();
@@ -1196,6 +1324,8 @@ function drawGame() {
     ctx.save();
     ctx.translate(ox, oy);
 
+    drawTrailParticles();
+    drawExplosionRings();
     for (const a of asteroids) drawAsteroid(a);
 
     // Ship bullets (white)
@@ -1315,6 +1445,31 @@ function drawParticles() {
         }
         ctx.globalAlpha = 1;
     }
+}
+
+function drawTrailParticles() {
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+        const p = trailPool[i];
+        if (!p || p.life <= 0) continue;
+        ctx.globalAlpha = p.life / p.maxLife;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+}
+
+function drawExplosionRings() {
+    for (const ring of explosionRings) {
+        ctx.globalAlpha = (ring.life / ring.maxLife) * 0.8;
+        ctx.strokeStyle = ring.color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
 }
 
 function drawShieldBubble(s) {
@@ -1508,6 +1663,7 @@ if (typeof module !== 'undefined') {
         getMaxBullets,
         getSpreadShotBullets,
         decayShakeIntensity,
-        calcShakeOffset
+        calcShakeOffset,
+        getAsteroidTrailCount
     };
 }

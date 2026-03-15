@@ -22,7 +22,8 @@ const {
     getMaxBullets,
     getSpreadShotBullets,
     decayShakeIntensity,
-    calcShakeOffset
+    calcShakeOffset,
+    getAsteroidTrailCount
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -659,6 +660,33 @@ test('intensity=undefined → {ox:0, oy:0}', () => {
     const r = calcShakeOffset(undefined);
     assert.strictEqual(r.ox, 0);
     assert.strictEqual(r.oy, 0);
+});
+
+// ===== 21. getAsteroidTrailCount =====
+console.log('\n--- getAsteroidTrailCount ---');
+
+test('sizeIndex=0 (large) → 30', () => {
+    assert.strictEqual(getAsteroidTrailCount(0), 30);
+});
+
+test('sizeIndex=1 (medium) → 20', () => {
+    assert.strictEqual(getAsteroidTrailCount(1), 20);
+});
+
+test('sizeIndex=2 (small) → 10', () => {
+    assert.strictEqual(getAsteroidTrailCount(2), 10);
+});
+
+test('sizeIndex=-1 (out-of-bounds low) → undefined', () => {
+    assert.strictEqual(getAsteroidTrailCount(-1), undefined);
+});
+
+test('sizeIndex=3 (out-of-bounds high) → undefined', () => {
+    assert.strictEqual(getAsteroidTrailCount(3), undefined);
+});
+
+test('sizeIndex=null (null coercion) → undefined', () => {
+    assert.strictEqual(getAsteroidTrailCount(null), undefined);
 });
 
 // ===== Final Summary =====

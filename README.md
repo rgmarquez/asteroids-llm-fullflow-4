@@ -29,6 +29,18 @@ Then open [http://localhost:8100](http://localhost:8100) in your browser.
 - **UFOs**: Two types — large (inaccurate) and small (accurate/dangerous).
 - **Scoring**: Points are awarded for destroying asteroids and UFOs. Higher scores are rewarded for smaller targets.
 
+## Particle Trails & Explosion Effects
+
+A pooled particle system (300-particle cap) adds visual feedback throughout gameplay:
+
+- **Ship Thrust Trail**: 3 orange/yellow particles emitted per frame while thrusting.
+- **Bullet Trails**: 1 white particle emitted every 2 frames along each bullet's path.
+- **Asteroid Destruction Burst**: Grey-white particles on split/destroy — 10 (small), 20 (medium), 30 (large).
+- **UFO Destruction Burst**: 25 green particles on UFO kill.
+- **Explosion Ring**: An expanding circle overlay fires on large asteroid and UFO destruction events.
+
+All effects are purely visual and have no impact on collision detection, scoring, or audio.
+
 ## Screen Shake & Impact Effects
 
 Collisions and explosions produce physical feedback:
