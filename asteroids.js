@@ -105,6 +105,27 @@ const KILL_FLASH_COMBO_WINDOW = 0.3, KILL_FLASH_COMBO_STEP = 0.10, KILL_FLASH_CO
 const KILL_FLASH_MAX_RINGS = 30, KILL_FLASH_MAX_LINES = 60;
 const KILL_FLASH_PING_FREQ_MIN = 800, KILL_FLASH_PING_FREQ_MAX = 1600, KILL_FLASH_PING_DURATION = 0.035, KILL_FLASH_PING_GAIN = 0.08;
 
+// Feature 007 — Ship Reactive Glow and Aura
+const AURA_IDLE_RADIUS      = 20;
+const AURA_ACTIVE_RADIUS    = 35;
+const AURA_IDLE_ALPHA       = 0.04;
+const AURA_ACTIVE_ALPHA     = 0.12;
+const AURA_THRUST_COLOR     = '#00CCFF';
+const AURA_FIRE_COLOR       = '#FF8800';
+const AURA_PULSE_HZ         = 8;
+const ACTIVITY_RISE_RATE    = 3.0;
+const ACTIVITY_DECAY_RATE   = 1.2;
+const ACTIVITY_FIRE_ADD     = 0.15;
+const FLARE_LEN_MIN         = 12;
+const FLARE_LEN_MAX         = 20;
+const MUZZLE_FLASH_DURATION = 0.033;
+const FIRE_COLOR_DECAY_RATE = 2.4;
+const THRUST_NOISE_FREQ     = 300;
+const THRUST_NOISE_GAIN     = 0.03;
+const FIRE_CLICK_FREQ       = 2000;
+const FIRE_CLICK_DURATION   = 0.01;
+const FIRE_CLICK_GAIN       = 0.04;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -153,9 +174,11 @@ let killComboBonus = 0;
 // Audio
 // =============================================================================
 
-let audioCtx  = null;
-let thrustOsc = null;
-let saucerInt = null;
+let audioCtx        = null;
+let thrustOsc       = null;
+let thrustNoiseNode = null;
+let thrustNoiseGain = null;
+let saucerInt       = null;
 
 function initAudio() {
     if (audioCtx) return;
@@ -219,12 +242,36 @@ function startThrustSound() {
         gain.connect(audioCtx.destination);
         thrustOsc.start();
     } catch (_) { thrustOsc = null; }
+    // Bandpass noise layer for richer thrust texture
+    try {
+        const bufSize = Math.floor(audioCtx.sampleRate * 0.5);
+        const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = THRUST_NOISE_FREQ;
+        const noiseGain = audioCtx.createGain();
+        noiseGain.gain.value = THRUST_NOISE_GAIN;
+        src.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(audioCtx.destination);
+        src.start();
+        thrustNoiseNode = src;
+        thrustNoiseGain = noiseGain;
+    } catch (_) {}
 }
 
 function stopThrustSound() {
     if (!thrustOsc) return;
     try { thrustOsc.stop(); } catch (_) {}
     thrustOsc = null;
+    try { thrustNoiseNode.stop(); } catch (_) {}
+    thrustNoiseNode = null;
+    thrustNoiseGain = null;
 }
 
 function startSaucerSound() {
@@ -250,7 +297,10 @@ function stopSaucerSound() {
     if (saucerInt) { clearInterval(saucerInt); saucerInt = null; }
 }
 
-function playFireSound()          { playTone(800, 'square', 0.05, 0.3); }
+function playFireSound() {
+    playTone(800, 'square', 0.05, 0.3);
+    playTone(FIRE_CLICK_FREQ, 'triangle', FIRE_CLICK_DURATION, FIRE_CLICK_GAIN);
+}
 function playAsteroidExplosion()  { playNoiseBurst(0.3, 0.3, 2000); }
 function playShipExplosion()      { playNoiseBurst(0.8, 0.4, 800); }
 
@@ -328,6 +378,29 @@ function getKillFlashBonusRadius(baseRadius, comboBonus) {
 function getNextComboBonus(currentBonus, comboTimer) {
     if (comboTimer > 0) return Math.min(currentBonus + KILL_FLASH_COMBO_STEP, KILL_FLASH_COMBO_MAX);
     return 0;
+}
+
+/**
+ * Update ship activity level based on thrusting state and elapsed time.
+ * @param {number} activity  current level [0.0, 1.0]
+ * @param {boolean} thrusting
+ * @param {number} dt  seconds
+ * @returns {number} new activity level clamped to [0.0, 1.0]
+ */
+function updateShipActivity(activity, thrusting, dt) {
+    if (!Number.isFinite(activity)) activity = 0;
+    if (thrusting) return Math.min(1.0, activity + ACTIVITY_RISE_RATE * dt);
+    return Math.max(0.0, activity - ACTIVITY_DECAY_RATE * dt);
+}
+
+/**
+ * Add fire impulse to activity level, clamped at 1.0.
+ * @param {number} activity
+ * @returns {number}
+ */
+function addFireActivity(activity) {
+    if (!Number.isFinite(activity)) activity = 0;
+    return Math.max(0.0, Math.min(1.0, activity + ACTIVITY_FIRE_ADD));
 }
 
 /**
@@ -705,7 +778,10 @@ function createShip() {
         dead: false,
         respawnTimer: 0,
         invincibleTimer: 0,
-        activePowerUp: null
+        activePowerUp: null,
+        activityLevel: 0.0,
+        muzzleFlashTimer: 0.0,
+        fireColorBlend: 0.0
     };
 }
 
@@ -1200,6 +1276,9 @@ function updateShip(dt) {
     // Thrust
     const wasThrusting = ship.thrusting;
     ship.thrusting = !!keys['ArrowUp'];
+    ship.activityLevel    = updateShipActivity(ship.activityLevel, ship.thrusting, dt);
+    ship.fireColorBlend   = Math.max(0, ship.fireColorBlend - FIRE_COLOR_DECAY_RATE * dt);
+    ship.muzzleFlashTimer = Math.max(0, ship.muzzleFlashTimer - dt);
     if (ship.thrusting) {
         const v = applyThrust(ship.vx, ship.vy, ship.angle, THRUST_ACC, dt);
         ship.vx = v.vx; ship.vy = v.vy;
@@ -1231,6 +1310,9 @@ function updateShip(dt) {
                 });
             }
             playFireSound();
+            ship.activityLevel = addFireActivity(ship.activityLevel);
+            ship.fireColorBlend = Math.min(1.0, ship.fireColorBlend + ACTIVITY_FIRE_ADD);
+            ship.muzzleFlashTimer = MUZZLE_FLASH_DURATION;
         }
     }
     spaceWasDown = !!keys['Space'];
@@ -1669,6 +1751,9 @@ function drawGame() {
     ctx.fillStyle = '#fff';
     for (const b of bullets) ctx.fillRect(b.x - 1, b.y - 1, 2, 2);
 
+    // Draw ship aura (handles own invincibility pulse internally)
+    if (ship && !ship.dead) drawShipAura(ship);
+
     // Draw ship (blink when invincible)
     if (ship && !ship.dead) {
         const showShip = ship.invincibleTimer <= 0 || Math.floor(blinkTimer * 8) % 2 === 0;
@@ -1703,6 +1788,113 @@ function drawGameOver() {
     ctx.fillText('GAME OVER', WIDTH / 2, HEIGHT / 2);
 }
 
+function drawShipAura(s) {
+    const r = AURA_IDLE_RADIUS + (AURA_ACTIVE_RADIUS - AURA_IDLE_RADIUS) * s.activityLevel;
+    let baseAlpha = AURA_IDLE_ALPHA + (AURA_ACTIVE_ALPHA - AURA_IDLE_ALPHA) * s.activityLevel;
+
+    // Channel arithmetic: lerp white → thrust color when thrusting, then blend toward fire color
+    let cr = 255, cg = 255, cb = 255;
+    if (s.thrusting) {
+        // AURA_THRUST_COLOR #00CCFF = (0, 204, 255)
+        cr = Math.round(255 + (0   - 255) * s.activityLevel);
+        cg = Math.round(255 + (204 - 255) * s.activityLevel);
+        // cb stays 255 (both endpoints are 255)
+    }
+    // AURA_FIRE_COLOR #FF8800 = (255, 136, 0)
+    cr = Math.round(cr + (255 - cr) * s.fireColorBlend);
+    cg = Math.round(cg + (136 - cg) * s.fireColorBlend);
+    cb = Math.round(cb + (0   - cb) * s.fireColorBlend);
+
+    const toHex = v => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0').toUpperCase();
+    let color = `#${toHex(cr)}${toHex(cg)}${toHex(cb)}`;
+
+    if (s.invincibleTimer > 0) {
+        baseAlpha = (Math.floor(blinkTimer * AURA_PULSE_HZ * 2) % 2 === 0) ? AURA_ACTIVE_ALPHA : 0;
+        color = '#FFFFFF';
+    }
+
+    ctx.save();
+    ctx.fillStyle = color;
+
+    // Outermost ring
+    ctx.globalAlpha = baseAlpha * 0.3;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Middle ring
+    ctx.globalAlpha = baseAlpha * 0.6;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, r * 0.66, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Innermost ring
+    ctx.globalAlpha = baseAlpha;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, r * 0.33, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 1;
+    ctx.restore();
+}
+
+function drawThrustFlare(s) {
+    // Called from within drawShip's translated+rotated ctx block
+    if (!s.thrusting) return;
+    const flareLen = FLARE_LEN_MIN + Math.random() * (FLARE_LEN_MAX - FLARE_LEN_MIN);
+    const bx = -SHIP_SIZE * 0.4;   // rear outlet x in ship-local space
+    const tipX = bx - flareLen;
+    const colors = ['#FFFFFF', '#FFDD00', '#FF6600', '#FF2200'];
+    const widths = [3, 2.5, 2, 1];
+    for (let i = 0; i < 4; i++) {
+        const t0 = i / 4;
+        const t1 = (i + 1) / 4;
+        const x0 = bx + (tipX - bx) * t0 + (Math.random() * 4 - 2);
+        const y0 = (Math.random() * 4 - 2);
+        const x1 = bx + (tipX - bx) * t1 + (Math.random() * 4 - 2);
+        const y1 = (Math.random() * 4 - 2);
+        ctx.strokeStyle = colors[i];
+        ctx.lineWidth   = widths[i];
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+    }
+}
+
+function drawMuzzleFlash(s) {
+    // Called from within drawShip's translated+rotated ctx block
+    if (s.muzzleFlashTimer <= 0) return;
+    const halfSize = s.muzzleFlashTimer > MUZZLE_FLASH_DURATION * 0.5 ? 4 : 2;
+    const alpha    = s.muzzleFlashTimer / MUZZLE_FLASH_DURATION;
+    const nx = SHIP_SIZE;
+    const ny = 0;
+
+    ctx.fillStyle   = '#FFFFFF';
+    ctx.globalAlpha = alpha;
+
+    // Axis-aligned diamond
+    ctx.beginPath();
+    ctx.moveTo(nx,             ny - halfSize);
+    ctx.lineTo(nx + halfSize,  ny);
+    ctx.lineTo(nx,             ny + halfSize);
+    ctx.lineTo(nx - halfSize,  ny);
+    ctx.closePath();
+    ctx.fill();
+
+    // 45°-rotated diamond (tilted square)
+    const d = halfSize * 0.707;
+    ctx.beginPath();
+    ctx.moveTo(nx - d, ny - d);
+    ctx.lineTo(nx + d, ny - d);
+    ctx.lineTo(nx + d, ny + d);
+    ctx.lineTo(nx - d, ny + d);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.globalAlpha = 1;
+}
+
 function drawShip(s) {
     ctx.save();
     ctx.translate(s.x, s.y);
@@ -1719,15 +1911,9 @@ function drawShip(s) {
     ctx.closePath();
     ctx.stroke();
 
-    // Thrust flame (random flicker)
-    if (s.thrusting && Math.random() < 0.7) {
-        ctx.beginPath();
-        ctx.moveTo(-SHIP_SIZE * 0.4, -SHIP_SIZE * 0.22);
-        ctx.lineTo(-SHIP_SIZE * 0.9 * (0.7 + Math.random() * 0.3), 0);
-        ctx.lineTo(-SHIP_SIZE * 0.4,  SHIP_SIZE * 0.22);
-        ctx.strokeStyle = '#f80';
-        ctx.stroke();
-    }
+    // Feature 007: animated thrust flare and muzzle flash
+    drawThrustFlare(s);
+    drawMuzzleFlash(s);
 
     ctx.restore();
 }
@@ -2092,6 +2278,8 @@ if (typeof module !== 'undefined') {
         getKillFlashColor,
         getKillFlashBaseRadius,
         getKillFlashBonusRadius,
-        getNextComboBonus
+        getNextComboBonus,
+        updateShipActivity,
+        addFireActivity
     };
 }

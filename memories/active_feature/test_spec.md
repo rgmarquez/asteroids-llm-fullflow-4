@@ -1,96 +1,50 @@
-# Feature 006 — Chromatic Kill Flash — Test Spec
+# Feature 007: Ship Reactive Glow and Aura — Test Constraints
 
-## `tests/game.test.js`
+## File: `tests/game.test.js`
 
-### Additions to `require` destructuring at top
-Add to the existing destructuring import:
-```
-getKillFlashColor,
-getKillFlashBaseRadius,
-getKillFlashBonusRadius,
-getNextComboBonus,
-```
+### Imports
+- [ ] Add `updateShipActivity` and `addFireActivity` to the destructured `require('../asteroids.js')` import
 
 ---
 
-### Test group: `getKillFlashColor(roll)`
-Console label: `--- getKillFlashColor ---`
+### Suite: `updateShipActivity`
 
-The palette is `['#FF004D','#00FFCE','#FFD700','#FF6EFF','#29ADFF','#00FF44','#FF7744','#FFFFFF']` (8 entries). Index = `Math.floor(roll * 8)`.
+Signature: `updateShipActivity(activity, thrusting, dt)`
 
-| Input `roll` | Expected index | Expected return |
-|---|---|---|
-| `0.0` | 0 | `'#FF004D'` |
-| `0.125` | 1 | `'#00FFCE'` |
-| `0.25` | 2 | `'#FFD700'` |
-| `0.5` | 4 | `'#29ADFF'` |
-| `0.999` | 7 | `'#FFFFFF'` |
-| `0.875` | 7 | `'#FFFFFF'` |
+- `thrusting=true, activity=0.0, dt=1/60`: result ≈ 0.05 (within 1e-6). Verifies rise rate per frame.
+- `thrusting=true, activity=0.0, dt=1.0`: result ≈ 3.0 clamped to 1.0 (returns exactly 1.0).
+- `thrusting=false, activity=1.0, dt=1/60`: result ≈ 0.98 (within 1e-6). Verifies decay rate per frame.
+- `thrusting=false, activity=0.0, dt=1/60`: result === 0.0. Already at floor — no underflow.
+- `thrusting=true, activity=1.0, dt=1.0`: result === 1.0. Clamped at max.
+- `thrusting=false, activity=0.01, dt=1.0`: result === 0.0. Clamped at floor.
+- `thrusting=false, activity=0.5, dt=0`: result === 0.5. Zero dt → no change.
+- `thrusting=true, activity=0.5, dt=0`: result === 0.5. Zero dt → no change.
+- Return value is always in range [0.0, 1.0] for any finite input and 1000 random (activity, dt) pairs with thrusting=true or false. DO NOT mock Math.random for this test.
 
-- DO NOT mock `Math.random` or the palette. Use literal roll values.
-- Use `assert.strictEqual` for all.
-
----
-
-### Test group: `getKillFlashBaseRadius(sizeIndex)`
-Console label: `--- getKillFlashBaseRadius ---`
-
-| Input | Expected |
-|---|---|
-| `0` | `160` |
-| `1` | `120` |
-| `2` | `80` |
-| `null` | `100` (UFO fallback) |
-| `undefined` | `100` (UFO fallback) |
-| `'ufo'` | `100` (UFO fallback) |
-
-- Use `assert.strictEqual` for all.
+**DO NOT** mock `Math.random`. **DO NOT** test canvas rendering. **DO NOT** test audio.
 
 ---
 
-### Test group: `getKillFlashBonusRadius(baseRadius, comboBonus)`
-Console label: `--- getKillFlashBonusRadius ---`
+### Suite: `addFireActivity`
 
-| `baseRadius` | `comboBonus` | Expected |
-|---|---|---|
-| `160` | `0` | `160` |
-| `160` | `0.10` | `176` |
-| `160` | `0.50` | `240` |
-| `160` | `0.99` | `240` (capped at 50%; `1.5 * 160 = 240`) |
-| `100` | `0` | `100` |
-| `100` | `0.20` | `120` |
-| `80` | `0.30` | `104` |
+Signature: `addFireActivity(activity)`
 
-- Use `assert.ok(Math.abs(result - expected) < 1e-9)` for floating-point comparisons.
-- DO NOT mock anything.
+- `activity=0.0`: returns exactly 0.15.
+- `activity=0.5`: returns exactly 0.65.
+- `activity=0.85`: returns exactly 1.0 (clamped: 0.85 + 0.15 = 1.0).
+- `activity=0.9`: returns exactly 1.0 (clamped: 0.9 + 0.15 > 1.0).
+- `activity=1.0`: returns exactly 1.0 (already at cap).
+- `activity=0.86`: result === 1.0 (0.86 + 0.15 = 1.01 → clamped).
+- Return value is always ≤ 1.0.
+- Return value is always ≥ input (never decreases activity).
 
----
-
-### Test group: `getNextComboBonus(currentBonus, comboTimer)`
-Console label: `--- getNextComboBonus ---`
-
-Semantics: if `comboTimer > 0` (within combo window), increment bonus by 0.10, capped at 0.50. If `comboTimer <= 0`, return 0 (first kill or window expired).
-
-| `currentBonus` | `comboTimer` | Expected |
-|---|---|---|
-| `0` | `0` | `0` (first kill, no bonus) |
-| `0` | `0.15` | `0.10` (combo active, first increment) |
-| `0.10` | `0.15` | `0.20` (second consecutive) |
-| `0.20` | `0.15` | `0.30` |
-| `0.40` | `0.15` | `0.50` (hits cap) |
-| `0.50` | `0.15` | `0.50` (already at cap) |
-| `0.50` | `0` | `0` (window expired, reset) |
-| `0.30` | `0` | `0` (window expired, reset) |
-
-- Use `assert.ok(Math.abs(result - expected) < 1e-9)` for values, `assert.strictEqual` where result is expected to be exactly `0`.
-- DO NOT mock timers or state.
+**DO NOT** mock Math library. **DO NOT** test visual output.
 
 ---
 
 ### Constraints
-- All tests use `assert.strictEqual` or `assert.ok(Math.abs(...) < 1e-9)` — no custom assertions.
-- DO NOT test rendering functions (`drawKillFlashRings`, `drawAfterimageLines`) — they require `ctx`.
-- DO NOT test audio functions — they require `AudioContext`.
-- DO NOT test `spawnKillFlashVFX`, `spawnKillFlashRing`, or `spawnAfterimageLines` — they mutate module-level state and require integration testing.
-- DO NOT mock `Math.random` unless the test explicitly constructs a deterministic roll.
-- Follow existing test file formatting: `test('description', () => { ... })` calls grouped under `console.log('\n--- group ---')`.
+- All new tests must use `assert.strictEqual` or `assert.ok` with `Math.abs` for floats (tolerance 1e-6 or 1e-9 for dt-based math).
+- Do NOT add tests for `drawShipAura`, `drawThrustFlare`, or `drawMuzzleFlash` — canvas-dependent, untestable in Node.
+- Do NOT add tests for audio functions.
+- Append new test suites after the existing `getNextComboBonus` suite, before the summary `console.log`.
+- The summary `passed`/`failed` counters and `process.exit(1)` guard apply to all new tests.

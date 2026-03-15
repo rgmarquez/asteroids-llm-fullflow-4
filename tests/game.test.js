@@ -30,6 +30,8 @@ const {
     getKillFlashBaseRadius,
     getKillFlashBonusRadius,
     getNextComboBonus,
+    updateShipActivity,
+    addFireActivity,
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -969,6 +971,138 @@ test('currentBonus=0.50, comboTimer=0 → 0 (window expired, reset)', () => {
 
 test('currentBonus=0.30, comboTimer=0 → 0 (window expired, reset)', () => {
     assert.strictEqual(getNextComboBonus(0.30, 0), 0);
+});
+
+// ===== 28. updateShipActivity =====
+console.log('\n--- updateShipActivity ---');
+
+test('thrusting=true, activity=0.0, dt=1/60: ≈ 0.05', () => {
+    const result = updateShipActivity(0.0, true, 1 / 60);
+    assert.ok(Math.abs(result - 0.05) < 1e-6, `got ${result}`);
+});
+
+test('thrusting=true, activity=0.0, dt=1.0: clamped to 1.0', () => {
+    assert.strictEqual(updateShipActivity(0.0, true, 1.0), 1.0);
+});
+
+test('thrusting=false, activity=1.0, dt=1/60: ≈ 0.98', () => {
+    const result = updateShipActivity(1.0, false, 1 / 60);
+    assert.ok(Math.abs(result - 0.98) < 1e-6, `got ${result}`);
+});
+
+test('thrusting=false, activity=0.0, dt=1/60: === 0.0 (no underflow)', () => {
+    assert.strictEqual(updateShipActivity(0.0, false, 1 / 60), 0.0);
+});
+
+test('thrusting=true, activity=1.0, dt=1.0: === 1.0 (clamped at max)', () => {
+    assert.strictEqual(updateShipActivity(1.0, true, 1.0), 1.0);
+});
+
+test('thrusting=false, activity=0.01, dt=1.0: === 0.0 (clamped at floor)', () => {
+    assert.strictEqual(updateShipActivity(0.01, false, 1.0), 0.0);
+});
+
+test('thrusting=false, activity=0.5, dt=0: === 0.5 (zero dt, no change)', () => {
+    assert.strictEqual(updateShipActivity(0.5, false, 0), 0.5);
+});
+
+test('thrusting=true, activity=0.5, dt=0: === 0.5 (zero dt, no change)', () => {
+    assert.strictEqual(updateShipActivity(0.5, true, 0), 0.5);
+});
+
+test('result always in [0.0, 1.0] for 1000 random inputs', () => {
+    for (let i = 0; i < 1000; i++) {
+        const activity  = Math.random();
+        const dt        = Math.random() * 10;
+        const thrusting = Math.random() < 0.5;
+        const result    = updateShipActivity(activity, thrusting, dt);
+        assert.ok(result >= 0.0 && result <= 1.0,
+            `out of range: result=${result}, activity=${activity}, thrusting=${thrusting}, dt=${dt}`);
+    }
+});
+
+test('activity=-0.5 (OOB low), thrusting=false, dt=0.1: result >= 0.0', () => {
+    assert.ok(updateShipActivity(-0.5, false, 0.1) >= 0.0,
+        `got ${updateShipActivity(-0.5, false, 0.1)}`);
+});
+
+test('activity=1.5 (OOB high), thrusting=true, dt=0.1: result <= 1.0', () => {
+    assert.ok(updateShipActivity(1.5, true, 0.1) <= 1.0,
+        `got ${updateShipActivity(1.5, true, 0.1)}`);
+});
+
+test('activity=null, thrusting=true, dt=0.1: result is a finite number', () => {
+    const result = updateShipActivity(null, true, 0.1);
+    assert.ok(Number.isFinite(result), `got ${result}`);
+});
+
+test('activity=undefined, thrusting=false, dt=0.1: result is a finite number', () => {
+    const result = updateShipActivity(undefined, false, 0.1);
+    assert.ok(Number.isFinite(result), `got ${result}`);
+});
+
+test('activity=0.5, thrusting=true, dt=-0.1 (negative dt): result in [0.0, 1.0]', () => {
+    const result = updateShipActivity(0.5, true, -0.1);
+    assert.ok(result >= 0.0 && result <= 1.0, `got ${result}`);
+});
+
+// ===== 29. addFireActivity =====
+console.log('\n--- addFireActivity ---');
+
+test('activity=0.0: returns exactly 0.15', () => {
+    assert.strictEqual(addFireActivity(0.0), 0.15);
+});
+
+test('activity=0.5: returns ≈ 0.65', () => {
+    assert.ok(Math.abs(addFireActivity(0.5) - 0.65) < 1e-9, `got ${addFireActivity(0.5)}`);
+});
+
+test('activity=0.85: returns exactly 1.0 (0.85+0.15=1.0)', () => {
+    assert.strictEqual(addFireActivity(0.85), 1.0);
+});
+
+test('activity=0.9: returns exactly 1.0 (clamped)', () => {
+    assert.strictEqual(addFireActivity(0.9), 1.0);
+});
+
+test('activity=1.0: returns exactly 1.0 (already at cap)', () => {
+    assert.strictEqual(addFireActivity(1.0), 1.0);
+});
+
+test('activity=0.86: returns 1.0 (0.86+0.15=1.01, clamped)', () => {
+    assert.strictEqual(addFireActivity(0.86), 1.0);
+});
+
+test('result is always ≤ 1.0', () => {
+    for (let i = 0; i <= 10; i++) {
+        const activity = i / 10;
+        assert.ok(addFireActivity(activity) <= 1.0, `exceeded 1.0 for activity=${activity}`);
+    }
+});
+
+test('result is always ≥ input (never decreases activity)', () => {
+    for (let i = 0; i <= 10; i++) {
+        const activity = i / 10;
+        assert.ok(addFireActivity(activity) >= activity, `decreased for activity=${activity}`);
+    }
+});
+
+test('activity=null: result is a finite number', () => {
+    const result = addFireActivity(null);
+    assert.ok(Number.isFinite(result), `got ${result}`);
+});
+
+test('activity=undefined: result is a finite number', () => {
+    const result = addFireActivity(undefined);
+    assert.ok(Number.isFinite(result), `got ${result}`);
+});
+
+test('activity=-0.5 (OOB low): result >= 0.0', () => {
+    assert.ok(addFireActivity(-0.5) >= 0.0, `got ${addFireActivity(-0.5)}`);
+});
+
+test('activity=2.0 (OOB high): result === 1.0', () => {
+    assert.strictEqual(addFireActivity(2.0), 1.0);
 });
 
 // ===== Final Summary =====

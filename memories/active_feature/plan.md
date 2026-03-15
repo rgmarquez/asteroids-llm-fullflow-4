@@ -1,95 +1,126 @@
-# Feature 006 — Chromatic Kill Flash — Implementation Plan
+# Feature 007: Ship Reactive Glow and Aura — Implementation Plan
 
 ## `asteroids.js`
 
-### 1. Constants — append after the Feature 005 block (~line 95)
-- [x] Add `KILL_FLASH_PALETTE` array: `['#FF004D','#00FFCE','#FFD700','#FF6EFF','#29ADFF','#00FF44','#FF7744','#FFFFFF']`.
-- [x] Add `KILL_FLASH_RING_DURATION = 0.35`.
-- [x] Add `KILL_FLASH_RADIUS_LARGE = 160`, `KILL_FLASH_RADIUS_MEDIUM = 120`, `KILL_FLASH_RADIUS_SMALL = 80`, `KILL_FLASH_RADIUS_UFO = 100`.
-- [x] Add `KILL_FLASH_LINE_WIDTH_START = 3`, `KILL_FLASH_LINE_WIDTH_END = 0.5`.
-- [x] Add `AFTERIMAGE_HOLD = 0.1`, `AFTERIMAGE_SHRINK = 0.25`, `AFTERIMAGE_ALPHA_START = 0.9`.
-- [x] Add `KILL_FLASH_COMBO_WINDOW = 0.3`, `KILL_FLASH_COMBO_STEP = 0.10`, `KILL_FLASH_COMBO_MAX = 0.50`.
-- [x] Add `KILL_FLASH_MAX_RINGS = 30`, `KILL_FLASH_MAX_LINES = 60`.
-- [x] Add `KILL_FLASH_PING_FREQ_MIN = 800`, `KILL_FLASH_PING_FREQ_MAX = 1600`, `KILL_FLASH_PING_DURATION = 0.035`, `KILL_FLASH_PING_GAIN = 0.08`.
+### Constants
+- [x] Add `Feature 007` constants block after the Feature 006 block:
+  - `AURA_IDLE_RADIUS = 20`, `AURA_ACTIVE_RADIUS = 35`
+  - `AURA_IDLE_ALPHA = 0.04`, `AURA_ACTIVE_ALPHA = 0.12`
+  - `AURA_THRUST_COLOR = '#00CCFF'`, `AURA_FIRE_COLOR = '#FF8800'`
+  - `AURA_PULSE_HZ = 8`
+  - `ACTIVITY_RISE_RATE = 3.0`  (= 0.05/frame × 60fps)
+  - `ACTIVITY_DECAY_RATE = 1.2` (= 0.02/frame × 60fps)
+  - `ACTIVITY_FIRE_ADD = 0.15`
+  - `FLARE_LEN_MIN = 12`, `FLARE_LEN_MAX = 20`
+  - `MUZZLE_FLASH_DURATION = 0.033` (2 frames ≈ 33 ms)
+  - `FIRE_COLOR_DECAY_RATE = 2.4` (decays fire-orange blend ~0.04/frame × 60fps)
+  - `THRUST_NOISE_FREQ = 300`, `THRUST_NOISE_GAIN = 0.03`
+  - `FIRE_CLICK_FREQ = 2000`, `FIRE_CLICK_DURATION = 0.01`, `FIRE_CLICK_GAIN = 0.04`
 
-### 2. Mutable state — append after existing globals block
-- [x] Add `let killFlashRings = [];`
-- [x] Add `let afterimageLines = [];`
-- [x] Add `let killComboTimer = 0;`
-- [x] Add `let killComboBonus = 0;`
+### Module variables
+- [x] Add `let thrustNoiseNode = null;` and `let thrustNoiseGain = null;` alongside `let thrustOsc = null;`
 
-### 3. Pure functions (exported) — add in the pure-functions section, before `wrapPosition`'s comment block
-- [x] `getKillFlashColor(roll)`: Returns `KILL_FLASH_PALETTE[Math.floor(roll * KILL_FLASH_PALETTE.length)]`.
-- [x] `getKillFlashBaseRadius(sizeIndex)`: Returns `KILL_FLASH_RADIUS_LARGE` (160) if `sizeIndex === 0`, `KILL_FLASH_RADIUS_MEDIUM` (120) if `sizeIndex === 1`, `KILL_FLASH_RADIUS_SMALL` (80) if `sizeIndex === 2`, else `KILL_FLASH_RADIUS_UFO` (100).
-- [x] `getKillFlashBonusRadius(baseRadius, comboBonus)`: Returns `baseRadius * (1 + Math.min(comboBonus, KILL_FLASH_COMBO_MAX))`.
-- [x] `getNextComboBonus(currentBonus, comboTimer)`: If `comboTimer > 0` return `Math.min(currentBonus + KILL_FLASH_COMBO_STEP, KILL_FLASH_COMBO_MAX)`; else return `0`.
+### New pure functions (add in the "Pure functions — exported" section)
+- [x] `updateShipActivity(activity, thrusting, dt)`:
+  - If `thrusting`: return `Math.min(1.0, activity + ACTIVITY_RISE_RATE * dt)`
+  - Else: return `Math.max(0.0, activity - ACTIVITY_DECAY_RATE * dt)`
+- [x] `addFireActivity(activity)`:
+  - Return `Math.min(1.0, activity + ACTIVITY_FIRE_ADD)`
 
-### 4. Audio — add after `playIronHit()`
-- [x] `playKillFlashPing()`: Calls `playTone(KILL_FLASH_PING_FREQ_MIN + Math.random() * (KILL_FLASH_PING_FREQ_MAX - KILL_FLASH_PING_FREQ_MIN), 'sine', KILL_FLASH_PING_DURATION, KILL_FLASH_PING_GAIN)`.
+### `createShip()`
+- [x] Add three fields to the returned object:
+  - `activityLevel: 0.0`
+  - `muzzleFlashTimer: 0.0`
+  - `fireColorBlend: 0.0`
 
-### 5. VFX helper — `makeUFOVerts()` — add near UFO section
-- [x] `makeUFOVerts()`: Returns 8 world-space-relative `{x, y}` points approximating the UFO hull: `Math.cos(i/8 * 2π) * 20, Math.sin(i/8 * 2π) * 8 + 4` for i in [0..7]. Used as stand-in verts for UFO afterimage.
+### `startThrustSound()`
+- [x] After the sawtooth oscillator is started, create a looping bandpass noise layer:
+  - `bufSize = Math.floor(audioCtx.sampleRate * 0.5)` buffer of white noise, `src.loop = true`
+  - `BiquadFilterNode` type `bandpass`, `frequency.value = THRUST_NOISE_FREQ`
+  - `GainNode` `gain.value = THRUST_NOISE_GAIN`
+  - Chain: `src → filter → gain → audioCtx.destination`; `src.start()`
+  - Assign to `thrustNoiseNode` / `thrustNoiseGain`
 
-### 6. VFX spawn functions — add after trail helpers
-- [x] `spawnKillFlashRing(x, y, radius, color)`: Pushes `{ x, y, maxRadius: radius, elapsed: 0, color }` to `killFlashRings`. If `killFlashRings.length > KILL_FLASH_MAX_RINGS`, splice index 0 (remove oldest).
-- [x] `spawnAfterimageLines(x, y, angle, verts, color)`: 
-  - If `verts` is null/empty, return early.
-  - Compute `cosA = Math.cos(angle)`, `sinA = Math.sin(angle)`.
-  - Convert each `verts[i]` to world-space: `wx = x + cosA*v.x - sinA*v.y`, `wy = y + sinA*v.x + cosA*v.y`.
-  - For each consecutive pair `(i, (i+1) % verts.length)`, push `{ x1, y1, x2, y2, cx: x, cy: y, timer: 0, color }` to `afterimageLines`.
-  - After all pushes: `while (afterimageLines.length > KILL_FLASH_MAX_LINES) afterimageLines.shift()`.
-- [x] `spawnKillFlashVFX(x, y, sizeIndex, verts, angle)`:
-  1. `const color = getKillFlashColor(Math.random())`.
-  2. `killComboBonus = getNextComboBonus(killComboBonus, killComboTimer)`.
-  3. `killComboTimer = KILL_FLASH_COMBO_WINDOW`.
-  4. `const radius = getKillFlashBonusRadius(getKillFlashBaseRadius(sizeIndex), killComboBonus)`.
-  5. `spawnKillFlashRing(x, y, radius, color)`.
-  6. `spawnAfterimageLines(x, y, angle, verts, color)`.
-  7. `playKillFlashPing()`.
+### `stopThrustSound()`
+- [x] After stopping `thrustOsc`, also `try { thrustNoiseNode.stop(); } catch(_) {}` and null both `thrustNoiseNode` and `thrustNoiseGain`
 
-### 7. Update functions — add after `updateExplosionRings(dt)`
-- [x] `updateKillFlashVFX(dt)`:
-  - `killComboTimer = Math.max(0, killComboTimer - dt)`.
-  - `if (killComboTimer === 0) killComboBonus = 0`.
-  - Iterate `killFlashRings` backwards: `ring.elapsed += dt`; splice if `ring.elapsed >= KILL_FLASH_RING_DURATION`.
-  - Iterate `afterimageLines` backwards: `line.timer += dt`; splice if `line.timer >= AFTERIMAGE_HOLD + AFTERIMAGE_SHRINK`.
+### `playFireSound()`
+- [x] After the existing `playTone(800, ...)` call, add: `playTone(FIRE_CLICK_FREQ, 'triangle', FIRE_CLICK_DURATION, FIRE_CLICK_GAIN)`
 
-### 8. Draw functions — add after `drawExplosionRings()`
-- [x] `drawKillFlashRings()`: For each ring:
-  - `const t = ring.elapsed / ring_duration` (use `KILL_FLASH_RING_DURATION`).
-  - `ctx.globalAlpha = Math.max(0, 1.0 - t)`.
-  - `ctx.strokeStyle = ring.color`.
-  - `ctx.lineWidth = KILL_FLASH_LINE_WIDTH_START + (KILL_FLASH_LINE_WIDTH_END - KILL_FLASH_LINE_WIDTH_START) * t`.
-  - `ctx.beginPath(); ctx.arc(ring.x, ring.y, Math.max(0.1, ring.maxRadius * t), 0, Math.PI * 2); ctx.stroke()`.
-  - Reset `ctx.globalAlpha = 1`.
-- [x] `drawAfterimageLines()`: For each line:
-  - If `line.timer < AFTERIMAGE_HOLD`: draw endpoints `(x1,y1)→(x2,y2)` at alpha `AFTERIMAGE_ALPHA_START`.
-  - Else: `const shrinkT = Math.min(1, (line.timer - AFTERIMAGE_HOLD) / AFTERIMAGE_SHRINK)`. Lerp each endpoint toward `(cx,cy)` by `shrinkT`. Alpha = `AFTERIMAGE_ALPHA_START * (1 - shrinkT)`.
-  - Draw with `lineWidth 2`, `strokeStyle line.color`, using `ctx.globalAlpha`.
-  - Reset `ctx.globalAlpha = 1`.
+### `updateShip(dt)`
+- [x] After `ship.thrusting` is set, call:
+  `ship.activityLevel = updateShipActivity(ship.activityLevel, ship.thrusting, dt);`
+- [x] Decay fire color blend every frame:
+  `ship.fireColorBlend = Math.max(0, ship.fireColorBlend - FIRE_COLOR_DECAY_RATE * dt);`
+- [x] Decrement muzzle flash timer every frame:
+  `ship.muzzleFlashTimer = Math.max(0, ship.muzzleFlashTimer - dt);`
+- [x] When a bullet is fired (inside the `if (keys['Space'] && !spaceWasDown)` branch, after `bullets.push(...)`):
+  ```js
+  ship.activityLevel = addFireActivity(ship.activityLevel);
+  ship.fireColorBlend = Math.min(1.0, ship.fireColorBlend + ACTIVITY_FIRE_ADD);
+  ship.muzzleFlashTimer = MUZZLE_FLASH_DURATION;
+  ```
 
-### 9. Destruction hooks — `checkCollisions()`
-- [x] **Normal asteroid branch**: After `spawnAsteroidTrail(...)`, add `spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle)`.
-- [x] **Crystal asteroid branch**: After `spawnAsteroidTrail(...)`, add `spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle)`.
-- [x] **Iron asteroid final-hit branch**: After `spawnAsteroidTrail(...)`, add `spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle)`.
-- [x] **Volatile asteroid branch**: After `spawnVolatileExplosionVFX(...)`, add `spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle)`.
-- [x] **UFO kill branch** (ship bullet → UFO): After `spawnUFODestructionTrail(...)`, add `spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0)`.
+### New draw functions (add before `drawShip`)
 
-### 10. Destruction hooks — `handleVolatileChainExplosion()`
-- [x] For each chained asteroid `a` inside the `while` loop: After `spawnAsteroidTrail(a.x, a.y, a.sizeIndex)`, add `spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle)`.
-- [x] For the UFO inside the AOE check: After `spawnUFODestructionTrail(...)`, add `spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0)`.
+- [x] `drawShipAura(s)`:
+  - Compute `r = AURA_IDLE_RADIUS + (AURA_ACTIVE_RADIUS - AURA_IDLE_RADIUS) * s.activityLevel`
+  - Compute `baseAlpha = AURA_IDLE_ALPHA + (AURA_ACTIVE_ALPHA - AURA_IDLE_ALPHA) * s.activityLevel`
+  - Compute `color`: lerp hex string from white `'#FFFFFF'` toward `AURA_THRUST_COLOR` when `s.thrusting`, then blend toward `AURA_FIRE_COLOR` by `s.fireColorBlend`. Use simple channel arithmetic (not CSS lerp magic — just compute R/G/B integers and format as `#RRGGBB`).
+  - During invincibility (`s.invincibleTimer > 0`): override `baseAlpha` to pulse: `baseAlpha = (Math.floor(blinkTimer * AURA_PULSE_HZ * 2) % 2 === 0) ? AURA_ACTIVE_ALPHA : 0`; override `color = '#FFFFFF'`
+  - Draw 3 filled arcs at `(s.x, s.y)` using direct `ctx.arc` calls (no Path2D):
+    - Outermost: radius `r`, `ctx.globalAlpha = baseAlpha * 0.3`
+    - Middle: radius `r * 0.66`, `ctx.globalAlpha = baseAlpha * 0.6`
+    - Innermost: radius `r * 0.33`, `ctx.globalAlpha = baseAlpha * 1.0`
+  - Reset `ctx.globalAlpha = 1` after
 
-### 11. `update()` — insert after `updateExplosionRings(dt)`
-- [x] Add `updateKillFlashVFX(dt);`.
+- [x] `drawThrustFlare(s)`:
+  - Only draw if `s.thrusting`
+  - Compute `flareLen = FLARE_LEN_MIN + Math.random() * (FLARE_LEN_MAX - FLARE_LEN_MIN)`
+  - In ship-local rotated frame (ctx already translated + rotated by `drawShip`):
+    - Base vertex: near `(-SHIP_SIZE * 0.4, 0)`; jitter each vertex ±2px via `(Math.random() * 4 - 2)`
+    - 4-segment gradient: white→yellow→orange→red tip
+    - Draw 4 connected line segments with `lineWidth` decreasing 3→1 px, colors `['#FFFFFF','#FFDD00','#FF6600','#FF2200']`
+    - Or draw as single filled polygon (4 vertices: top-left, top-right near base → tip)
 
-### 12. `drawGame()` — insert just before `drawHUD()`
-- [x] Add `drawKillFlashRings();` and `drawAfterimageLines();`.
+- [x] `drawMuzzleFlash(s)`:
+  - Only draw if `s.muzzleFlashTimer > 0`
+  - In ship-local rotated frame (ctx already translated + rotated):
+    - `halfSize = s.muzzleFlashTimer > MUZZLE_FLASH_DURATION * 0.5 ? 4 : 2` (half of 8px / 4px)
+    - `alpha = s.muzzleFlashTimer / MUZZLE_FLASH_DURATION`
+    - At nose (`SHIP_SIZE, 0`): draw two overlapping thin filled triangles (plus rotated 45°):
+      - Triangle 1 (vertical diamond): (nx, ny-halfSize), (nx+halfSize, ny), (nx, ny+halfSize), (nx-halfSize, ny) — use two triangles
+      - Triangle 2 (diagonal diamond): same shape rotated 45°
+    - `ctx.fillStyle = '#FFFFFF'`, `ctx.globalAlpha = alpha`
+    - Reset `ctx.globalAlpha = 1`
 
-### 13. `startGame()` — reset new state
-- [x] Add `killFlashRings = []; afterimageLines = []; killComboTimer = 0; killComboBonus = 0;`.
+### `drawGame()`
+- [x] Before the `if (ship && !ship.dead) { ... drawShip(ship) }` block, add:
+  ```js
+  if (ship && !ship.dead) drawShipAura(ship);
+  ```
+  This ensures the aura is always drawn (doesn't blink with the ship polygon).
 
-### 14. `resetAttract()` — reset new state
-- [x] Add `killFlashRings = []; afterimageLines = []; killComboTimer = 0; killComboBonus = 0;`.
+### `drawShip(s)`
+- [x] After `ctx.rotate(s.angle)`, add a call to `drawThrustFlare(s)` (draws in local frame, before hull)
+- [x] **Remove** the existing thrust flicker block:
+  ```js
+  // DELETE THIS:
+  if (s.thrusting && Math.random() < 0.7) {
+      ctx.beginPath();
+      ...
+      ctx.stroke();
+  }
+  ```
+- [x] After the hull `ctx.stroke()` and `ctx.closePath()`, add a call to `drawMuzzleFlash(s)`
 
-### 15. `module.exports` — add new pure functions
-- [x] Append `getKillFlashColor`, `getKillFlashBaseRadius`, `getKillFlashBonusRadius`, `getNextComboBonus` to the exports object.
+### `module.exports`
+- [x] Add `updateShipActivity` and `addFireActivity` to the exports object
+
+## Audit Fixes (post-implementation)
+
+- [x] `updateShipActivity`: added `Number.isFinite` guard — null/undefined treated as 0
+- [x] `addFireActivity`: added `Number.isFinite` guard + lower-bound clamp (`Math.max(0.0, ...)`) — fixes latent bug where negative input produced sub-zero result
+- [x] Suite 28: added OOB low/high, null, undefined, and negative-dt edge-case tests (5 new tests)
+- [x] Suite 29: added null, undefined, OOB low, and OOB high edge-case tests (4 new tests)
+- [x] All 206 tests passing

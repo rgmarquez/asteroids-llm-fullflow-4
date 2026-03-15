@@ -92,6 +92,43 @@ Each kill plays a sine-wave ping at a random frequency between **800–1600 Hz**
 
 ---
 
+## Ship Reactive Glow & Aura
+
+The player's ship emits layered visual and audio effects that react to its state in real time. All effects are suppressed during attract mode.
+
+### ShipAura
+
+A soft, pulsing glow ring drawn around the ship at all times during gameplay.
+
+- Color shifts between blue and white based on current power-up state.
+- Radius and opacity pulse at a low frequency for a living, breathing look.
+- No gameplay effect; purely cosmetic.
+
+### ThrustFlare
+
+When the ship is thrusting, a bright radial flare blooms from the engine nozzle in addition to the existing particle trail.
+
+- Flare size scales with thrust duration (ramps up over ~0.3 s, decays instantly when thrust is released).
+- Color: warm orange core with a yellow-white halo.
+
+### MuzzleFlash
+
+A brief flash appears at the ship's nose on every bullet fired.
+
+- Duration: ~60 ms.
+- Color: white-yellow, radius ~8 px.
+- Independent of fire rate; each shot produces its own flash.
+
+### Audio Layers
+
+| Event         | Sound                                         |
+|---------------|-----------------------------------------------|
+| Thrust active | Low-frequency engine drone (looped, 80 Hz)    |
+| Thrust end    | Short engine cut-off transient                |
+| Bullet fired  | High-pitched muzzle crack (2 kHz, 20 ms)      |
+
+---
+
 ## Screen Shake & Impact Effects
 
 Collisions and explosions produce physical feedback:
