@@ -95,6 +95,16 @@ const CRYSTAL_SCORE_MULT      = 1.5;
 const VOLATILE_SCORE_MULT     = 2.0;
 const IRON_SCORE_MULT         = 2.0;
 
+// Feature 006 — Chromatic Kill Flash
+const KILL_FLASH_PALETTE = ['#FF004D','#00FFCE','#FFD700','#FF6EFF','#29ADFF','#00FF44','#FF7744','#FFFFFF'];
+const KILL_FLASH_RING_DURATION = 0.35;
+const KILL_FLASH_RADIUS_LARGE = 160, KILL_FLASH_RADIUS_MEDIUM = 120, KILL_FLASH_RADIUS_SMALL = 80, KILL_FLASH_RADIUS_UFO = 100;
+const KILL_FLASH_LINE_WIDTH_START = 3, KILL_FLASH_LINE_WIDTH_END = 0.5;
+const AFTERIMAGE_HOLD = 0.1, AFTERIMAGE_SHRINK = 0.25, AFTERIMAGE_ALPHA_START = 0.9;
+const KILL_FLASH_COMBO_WINDOW = 0.3, KILL_FLASH_COMBO_STEP = 0.10, KILL_FLASH_COMBO_MAX = 0.50;
+const KILL_FLASH_MAX_RINGS = 30, KILL_FLASH_MAX_LINES = 60;
+const KILL_FLASH_PING_FREQ_MIN = 800, KILL_FLASH_PING_FREQ_MAX = 1600, KILL_FLASH_PING_DURATION = 0.035, KILL_FLASH_PING_GAIN = 0.08;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -133,6 +143,11 @@ let spaceWasDown = false;   // one-shot guard for fire
 
 let shakeIntensity   = 0;
 let impactFlashTimer = 0;
+
+let killFlashRings = [];
+let afterimageLines = [];
+let killComboTimer = 0;
+let killComboBonus = 0;
 
 // =============================================================================
 // Audio
@@ -284,9 +299,36 @@ function playIronHit() {
     playTone(800, 'square', 0.05, 0.35);
 }
 
+function playKillFlashPing() {
+    playTone(
+        KILL_FLASH_PING_FREQ_MIN + Math.random() * (KILL_FLASH_PING_FREQ_MAX - KILL_FLASH_PING_FREQ_MIN),
+        'sine', KILL_FLASH_PING_DURATION, KILL_FLASH_PING_GAIN
+    );
+}
+
 // =============================================================================
 // Pure functions — exported for testing; take all needed data as parameters
 // =============================================================================
+
+function getKillFlashColor(roll) {
+    return KILL_FLASH_PALETTE[Math.floor(roll * KILL_FLASH_PALETTE.length)];
+}
+
+function getKillFlashBaseRadius(sizeIndex) {
+    if (sizeIndex === 0) return KILL_FLASH_RADIUS_LARGE;
+    if (sizeIndex === 1) return KILL_FLASH_RADIUS_MEDIUM;
+    if (sizeIndex === 2) return KILL_FLASH_RADIUS_SMALL;
+    return KILL_FLASH_RADIUS_UFO;
+}
+
+function getKillFlashBonusRadius(baseRadius, comboBonus) {
+    return baseRadius * (1 + Math.min(comboBonus, KILL_FLASH_COMBO_MAX));
+}
+
+function getNextComboBonus(currentBonus, comboTimer) {
+    if (comboTimer > 0) return Math.min(currentBonus + KILL_FLASH_COMBO_STEP, KILL_FLASH_COMBO_MAX);
+    return 0;
+}
 
 /**
  * Screen-wrap a position. Wraps at < 0 and >= width/height boundaries.
@@ -862,9 +904,51 @@ function spawnVolatileExplosionVFX(x, y) {
     }
 }
 
+function spawnKillFlashRing(x, y, radius, color) {
+    killFlashRings.push({ x, y, maxRadius: radius, elapsed: 0, color });
+    if (killFlashRings.length > KILL_FLASH_MAX_RINGS) killFlashRings.splice(0, 1);
+}
+
+function spawnAfterimageLines(x, y, angle, verts, color) {
+    if (!verts || verts.length === 0) return;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const worldVerts = verts.map(v => ({
+        x: x + cosA * v.x - sinA * v.y,
+        y: y + sinA * v.x + cosA * v.y
+    }));
+    for (let i = 0; i < verts.length; i++) {
+        const a = worldVerts[i];
+        const b = worldVerts[(i + 1) % verts.length];
+        afterimageLines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, cx: x, cy: y, timer: 0, color });
+    }
+    while (afterimageLines.length > KILL_FLASH_MAX_LINES) afterimageLines.shift();
+}
+
+function spawnKillFlashVFX(x, y, sizeIndex, verts, angle) {
+    const color = getKillFlashColor(Math.random());
+    killComboBonus = getNextComboBonus(killComboBonus, killComboTimer);
+    killComboTimer = KILL_FLASH_COMBO_WINDOW;
+    const radius = getKillFlashBonusRadius(getKillFlashBaseRadius(sizeIndex), killComboBonus);
+    spawnKillFlashRing(x, y, radius, color);
+    spawnAfterimageLines(x, y, angle, verts, color);
+    playKillFlashPing();
+}
+
 // =============================================================================
 // UFO
 // =============================================================================
+
+function makeUFOVerts() {
+    const verts = [];
+    for (let i = 0; i < 8; i++) {
+        verts.push({
+            x: Math.cos(i / 8 * 2 * Math.PI) * 20,
+            y: Math.sin(i / 8 * 2 * Math.PI) * 8 + 4
+        });
+    }
+    return verts;
+}
 
 function createUFO() {
     const size      = Math.random() < 0.5 ? 'large' : 'small';
@@ -952,6 +1036,7 @@ function startGame() {
     ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
     ship = createShip();
     spawnAsteroids(nextLevelAsteroidCount(level), 0, ship.x, ship.y);
+    killFlashRings = []; afterimageLines = []; killComboTimer = 0; killComboBonus = 0;
 }
 
 function resetAttract() {
@@ -965,6 +1050,7 @@ function resetAttract() {
     ship         = null;
     shakeIntensity   = 0;
     impactFlashTimer = 0;
+    killFlashRings = []; afterimageLines = []; killComboTimer = 0; killComboBonus = 0;
     if (saucerInt) stopSaucerSound();
     spawnAttractAsteroids();
 }
@@ -1061,6 +1147,7 @@ function update(dt) {
     updateParticles(dt);
     updateTrailPool(dt);
     updateExplosionRings(dt);
+    updateKillFlashVFX(dt);
     updatePowerUpsGame(dt);
     checkCollisions();
 
@@ -1198,6 +1285,19 @@ function updateExplosionRings(dt) {
     }
 }
 
+function updateKillFlashVFX(dt) {
+    killComboTimer = Math.max(0, killComboTimer - dt);
+    if (killComboTimer === 0) killComboBonus = 0;
+    for (let i = killFlashRings.length - 1; i >= 0; i--) {
+        killFlashRings[i].elapsed += dt;
+        if (killFlashRings[i].elapsed >= KILL_FLASH_RING_DURATION) killFlashRings.splice(i, 1);
+    }
+    for (let i = afterimageLines.length - 1; i >= 0; i--) {
+        afterimageLines[i].timer += dt;
+        if (afterimageLines[i].timer >= AFTERIMAGE_HOLD + AFTERIMAGE_SHRINK) afterimageLines.splice(i, 1);
+    }
+}
+
 function updatePowerUpsGame(dt) {
     powerups = updatePowerUps(powerups, dt, WIDTH, HEIGHT);
 }
@@ -1294,6 +1394,7 @@ function handleVolatileChainExplosion(originAsteroid) {
                 score += getTypedAsteroidScore(a.sizeIndex, a.type);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 if (a.type === 'volatile') queue.push(a);
             }
@@ -1307,6 +1408,7 @@ function handleVolatileChainExplosion(originAsteroid) {
         score += getUFOScore(ufo.size);
         spawnAsteroidExplosion(ufo.x, ufo.y);
         spawnUFODestructionTrail(ufo.x, ufo.y);
+        spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0);
         stopSaucerSound();
         ufo = null;
         ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
@@ -1337,6 +1439,7 @@ function checkCollisions() {
             if (aType === 'volatile') {
                 score += getTypedAsteroidScore(a.sizeIndex, 'volatile');
                 spawnVolatileExplosionVFX(a.x, a.y);
+                spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playVolatileExplosion();
                 triggerShake(SHAKE_LARGE);
                 handleVolatileChainExplosion(a);
@@ -1357,6 +1460,7 @@ function checkCollisions() {
                 score += getTypedAsteroidScore(a.sizeIndex, 'iron');
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playAsteroidExplosion();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 asteroids = splitAsteroid(a, asteroids);
@@ -1367,6 +1471,7 @@ function checkCollisions() {
                 score += getTypedAsteroidScore(a.sizeIndex, 'crystal');
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playCrystalShatter();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 asteroids = splitAsteroid(a, asteroids);
@@ -1381,6 +1486,7 @@ function checkCollisions() {
                 score += getAsteroidScore(a.sizeIndex);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playAsteroidExplosion();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 asteroids = splitAsteroid(a, asteroids);
@@ -1400,6 +1506,7 @@ function checkCollisions() {
             score += getUFOScore(ufo.size);
             spawnAsteroidExplosion(ufo.x, ufo.y);
             spawnUFODestructionTrail(ufo.x, ufo.y);
+            spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0);
             playAsteroidExplosion();
             triggerShake(SHAKE_UFO);
             stopSaucerSound();
@@ -1580,6 +1687,8 @@ function drawGame() {
     if (ship && !ship.dead && ship.activePowerUp && ship.activePowerUp.type === 'shield') {
         drawShieldBubble(ship);
     }
+    drawKillFlashRings();
+    drawAfterimageLines();
     drawHUD();
 
     ctx.restore();
@@ -1741,6 +1850,45 @@ function drawExplosionRings() {
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+}
+
+function drawKillFlashRings() {
+    for (const ring of killFlashRings) {
+        const t = ring.elapsed / KILL_FLASH_RING_DURATION;
+        ctx.globalAlpha = Math.max(0, 1.0 - t);
+        ctx.strokeStyle = ring.color;
+        ctx.lineWidth = KILL_FLASH_LINE_WIDTH_START + (KILL_FLASH_LINE_WIDTH_END - KILL_FLASH_LINE_WIDTH_START) * t;
+        ctx.beginPath();
+        ctx.arc(ring.x, ring.y, Math.max(0.1, ring.maxRadius * t), 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+}
+
+function drawAfterimageLines() {
+    for (const line of afterimageLines) {
+        let x1, y1, x2, y2, alpha;
+        if (line.timer < AFTERIMAGE_HOLD) {
+            x1 = line.x1; y1 = line.y1;
+            x2 = line.x2; y2 = line.y2;
+            alpha = AFTERIMAGE_ALPHA_START;
+        } else {
+            const shrinkT = Math.min(1, (line.timer - AFTERIMAGE_HOLD) / AFTERIMAGE_SHRINK);
+            x1 = line.x1 + (line.cx - line.x1) * shrinkT;
+            y1 = line.y1 + (line.cy - line.y1) * shrinkT;
+            x2 = line.x2 + (line.cx - line.x2) * shrinkT;
+            y2 = line.y2 + (line.cy - line.y2) * shrinkT;
+            alpha = AFTERIMAGE_ALPHA_START * (1 - shrinkT);
+        }
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = line.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
         ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -1940,6 +2088,10 @@ if (typeof module !== 'undefined') {
         calcShakeOffset,
         getAsteroidTrailCount,
         assignAsteroidType,
-        getTypedAsteroidScore
+        getTypedAsteroidScore,
+        getKillFlashColor,
+        getKillFlashBaseRadius,
+        getKillFlashBonusRadius,
+        getNextComboBonus
     };
 }

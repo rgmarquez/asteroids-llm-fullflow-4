@@ -57,6 +57,41 @@ A pooled particle system (300-particle cap) adds visual feedback throughout game
 
 All effects are purely visual and have no impact on collision detection, scoring, or audio.
 
+## Kill Flash & Combo VFX
+
+Every asteroid and UFO destruction triggers a layered visual and audio feedback burst. All effects are active during gameplay only — suppressed in attract mode.
+
+### KillFlashRing
+
+An expanding colored ring appears at the destruction point and vanishes over 0.35 s.
+
+| Target              | Ring Diameter |
+|---------------------|---------------|
+| Large asteroid      | 160 px        |
+| Medium asteroid     | 120 px        |
+| Small asteroid      | 80 px         |
+| UFO                 | 100 px        |
+
+- Color is chosen from an 8-color palette, cycling per kill.
+- Maximum 30 simultaneous rings.
+
+### Combo Multiplier
+
+Rapid kills within a **0.3 s** window stack a size bonus on each subsequent `KillFlashRing`:
+
+- Each chained kill adds **+10%** to the ring's base radius.
+- Bonus caps at **+50%** (5 consecutive rapid kills).
+
+### AfterimageLine
+
+On destruction, each polygon vertex of the asteroid emits a short line segment that holds for 0.1 s then shrinks and fades over 0.25 s. Maximum 60 simultaneous lines.
+
+### Kill Ping (Audio)
+
+Each kill plays a sine-wave ping at a random frequency between **800–1600 Hz**, lasting **35 ms** at amplitude **0.08**. The pitch varies per kill for auditory variety.
+
+---
+
 ## Screen Shake & Impact Effects
 
 Collisions and explosions produce physical feedback:
@@ -88,7 +123,7 @@ Destroying a medium or small asteroid has a 5% chance to drop a power-up at the 
 node tests/game.test.js
 ```
 
-149 tests across all gameplay systems.
+181 tests across all gameplay systems.
 
 ## File Structure
 

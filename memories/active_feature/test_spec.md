@@ -1,75 +1,96 @@
-# Feature 005 — Special Asteroid Types: Test Specification
+# Feature 006 — Chromatic Kill Flash — Test Spec
+
+## `tests/game.test.js`
+
+### Additions to `require` destructuring at top
+Add to the existing destructuring import:
+```
+getKillFlashColor,
+getKillFlashBaseRadius,
+getKillFlashBonusRadius,
+getNextComboBonus,
+```
 
 ---
 
-## File: `tests/game.test.js`
+### Test group: `getKillFlashColor(roll)`
+Console label: `--- getKillFlashColor ---`
 
-### Setup
-- Add `getTypedAsteroidScore` and `assignAsteroidType` to the destructured `require('../asteroids.js')` import at the top of the file.
-- Use the existing `test(name, fn)` helper and Node.js `assert` module. No Jest/Mocha. No new test infrastructure.
+The palette is `['#FF004D','#00FFCE','#FFD700','#FF6EFF','#29ADFF','#00FF44','#FF7744','#FFFFFF']` (8 entries). Index = `Math.floor(roll * 8)`.
 
----
-
-## Section: `assignAsteroidType`
-
-Thresholds (from constants):
-- `[0.00, 0.10)` → `'crystal'`
-- `[0.10, 0.20)` → `'volatile'`
-- `[0.20, 0.25)` → `'iron'`
-- `[0.25, 1.00)` → `'normal'`
-
-**Constraints:**
-- DO NOT mock `Math.random`.
-- All inputs are deterministic rolls passed directly.
-
-| Test name | Input `roll` | Expected output |
+| Input `roll` | Expected index | Expected return |
 |---|---|---|
-| `roll=0.00 → 'crystal'` | `0.00` | `'crystal'` |
-| `roll=0.09 → 'crystal'` | `0.09` | `'crystal'` |
-| `roll=0.10 → 'volatile'` (exact lower boundary) | `0.10` | `'volatile'` |
-| `roll=0.19 → 'volatile'` | `0.19` | `'volatile'` |
-| `roll=0.20 → 'iron'` (exact lower boundary) | `0.20` | `'iron'` |
-| `roll=0.24 → 'iron'` | `0.24` | `'iron'` |
-| `roll=0.25 → 'normal'` (exact lower boundary) | `0.25` | `'normal'` |
-| `roll=0.50 → 'normal'` | `0.50` | `'normal'` |
-| `roll=0.999 → 'normal'` | `0.999` | `'normal'` |
+| `0.0` | 0 | `'#FF004D'` |
+| `0.125` | 1 | `'#00FFCE'` |
+| `0.25` | 2 | `'#FFD700'` |
+| `0.5` | 4 | `'#29ADFF'` |
+| `0.999` | 7 | `'#FFFFFF'` |
+| `0.875` | 7 | `'#FFFFFF'` |
 
-All assertions use `assert.strictEqual`.
+- DO NOT mock `Math.random` or the palette. Use literal roll values.
+- Use `assert.strictEqual` for all.
 
 ---
 
-## Section: `getTypedAsteroidScore`
+### Test group: `getKillFlashBaseRadius(sizeIndex)`
+Console label: `--- getKillFlashBaseRadius ---`
 
-Base scores: large=20, medium=50, small=100.
-Multipliers: crystal=1.5×, volatile=2×, iron=2×, normal=1×.
+| Input | Expected |
+|---|---|
+| `0` | `160` |
+| `1` | `120` |
+| `2` | `80` |
+| `null` | `100` (UFO fallback) |
+| `undefined` | `100` (UFO fallback) |
+| `'ufo'` | `100` (UFO fallback) |
 
-**Constraints:**
-- Return values must be integers (implementations must use `Math.round()` or equivalent).
-- DO NOT test floating-point intermediate arithmetic directly; verify final integer output.
-
-| Test name | `sizeIndex` | `type` | Expected |
-|---|---|---|---|
-| `normal large → 20` | `0` | `'normal'` | `20` |
-| `normal medium → 50` | `1` | `'normal'` | `50` |
-| `normal small → 100` | `2` | `'normal'` | `100` |
-| `crystal large → 30` | `0` | `'crystal'` | `30` |
-| `crystal medium → 75` | `1` | `'crystal'` | `75` |
-| `crystal small → 150` | `2` | `'crystal'` | `150` |
-| `volatile large → 40` | `0` | `'volatile'` | `40` |
-| `volatile medium → 100` | `1` | `'volatile'` | `100` |
-| `volatile small → 200` | `2` | `'volatile'` | `200` |
-| `iron large → 40` | `0` | `'iron'` | `40` |
-| `iron medium → 100` | `1` | `'iron'` | `100` |
-| `iron small → 200` | `2` | `'iron'` | `200` |
-
-All assertions use `assert.strictEqual`.
+- Use `assert.strictEqual` for all.
 
 ---
 
-## Hard Constraints
+### Test group: `getKillFlashBonusRadius(baseRadius, comboBonus)`
+Console label: `--- getKillFlashBonusRadius ---`
 
-- DO NOT modify or rewrite any existing test cases.
-- DO NOT mock `Math`, canvas APIs, or `audioCtx`.
-- DO NOT add `makeAsteroid` to exports for testing; use inline mock objects if structural tests are needed.
-- The new `console.log('\n--- assignAsteroidType ---')` and `console.log('\n--- getTypedAsteroidScore ---')` section headers must follow the existing numbering convention (sections 20 and 21 respectively, or continuing from the last section).
-- All tests must pass via `node tests/game.test.js` with exit code `0`.
+| `baseRadius` | `comboBonus` | Expected |
+|---|---|---|
+| `160` | `0` | `160` |
+| `160` | `0.10` | `176` |
+| `160` | `0.50` | `240` |
+| `160` | `0.99` | `240` (capped at 50%; `1.5 * 160 = 240`) |
+| `100` | `0` | `100` |
+| `100` | `0.20` | `120` |
+| `80` | `0.30` | `104` |
+
+- Use `assert.ok(Math.abs(result - expected) < 1e-9)` for floating-point comparisons.
+- DO NOT mock anything.
+
+---
+
+### Test group: `getNextComboBonus(currentBonus, comboTimer)`
+Console label: `--- getNextComboBonus ---`
+
+Semantics: if `comboTimer > 0` (within combo window), increment bonus by 0.10, capped at 0.50. If `comboTimer <= 0`, return 0 (first kill or window expired).
+
+| `currentBonus` | `comboTimer` | Expected |
+|---|---|---|
+| `0` | `0` | `0` (first kill, no bonus) |
+| `0` | `0.15` | `0.10` (combo active, first increment) |
+| `0.10` | `0.15` | `0.20` (second consecutive) |
+| `0.20` | `0.15` | `0.30` |
+| `0.40` | `0.15` | `0.50` (hits cap) |
+| `0.50` | `0.15` | `0.50` (already at cap) |
+| `0.50` | `0` | `0` (window expired, reset) |
+| `0.30` | `0` | `0` (window expired, reset) |
+
+- Use `assert.ok(Math.abs(result - expected) < 1e-9)` for values, `assert.strictEqual` where result is expected to be exactly `0`.
+- DO NOT mock timers or state.
+
+---
+
+### Constraints
+- All tests use `assert.strictEqual` or `assert.ok(Math.abs(...) < 1e-9)` — no custom assertions.
+- DO NOT test rendering functions (`drawKillFlashRings`, `drawAfterimageLines`) — they require `ctx`.
+- DO NOT test audio functions — they require `AudioContext`.
+- DO NOT test `spawnKillFlashVFX`, `spawnKillFlashRing`, or `spawnAfterimageLines` — they mutate module-level state and require integration testing.
+- DO NOT mock `Math.random` unless the test explicitly constructs a deterministic roll.
+- Follow existing test file formatting: `test('description', () => { ... })` calls grouped under `console.log('\n--- group ---')`.
