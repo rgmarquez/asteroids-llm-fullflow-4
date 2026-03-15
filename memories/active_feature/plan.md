@@ -1,265 +1,184 @@
-# Feature 009 — Bullet Ricochet Trails and Impact Sparks
-## Implementation Plan
+# Feature 010 — Chain Lightning Weapon: Implementation Plan
 
 ---
 
-### `asteroids.js` — Constants
-
-- [x] Add `// Feature 009 — Bullet Trail and Impact Sparks` block comment after Feature 008 constants.
-- [x] `BULLET_TRAIL_SEG_LIFE = 0.2`
-- [x] `BULLET_TRAIL_SEG_MAX = 8`
-- [x] `BULLET_TRAIL_SEG_ALPHA_START = 0.6`
-- [x] `BULLET_TRAIL_LINE_WIDTH = 1.5`
-- [x] `BULLET_TRAIL_COLOR_PLAYER = '#00CCFF'`
-- [x] `BULLET_TRAIL_COLOR_UFO = '#FF4444'`
-- [x] `IMPACT_SPARK_COUNT = 8`
-- [x] `IMPACT_SPARK_LIFE = 0.15`
-- [x] `IMPACT_SPARK_SPEED_MIN = 100`
-- [x] `IMPACT_SPARK_SPEED_MAX = 200`
-- [x] `IMPACT_SPARK_LEN_MIN = 6`
-- [x] `IMPACT_SPARK_LEN_MAX = 12`
-- [x] `IMPACT_SPARK_CONE = Math.PI / 3`
-- [x] `IMPACT_SPARK_COLOR_ASTEROID = '#FFD700'`
-- [x] `IMPACT_SPARK_COLOR_UFO = '#44FF88'`
-- [x] `IMPACT_SPARK_POOL_SIZE = 80`
-- [x] `IMPACT_SPARK_WHITE_THRESHOLD = 0.016`
-- [x] `IMPACT_TICK_DURATION = 0.015`
-- [x] `IMPACT_TICK_GAIN = 0.05`
-- [x] `IMPACT_TICK_FREQ_ASTEROID = 1800`
-- [x] `IMPACT_TICK_FREQ_UFO = 2200`
-- [x] `GRAZE_CHECK_MULT = 1.5`
-- [x] `GRAZE_RING_LIFE = 0.2`
-- [x] `GRAZE_RING_ASTEROID_EXTRA = 10`
-- [x] `GRAZE_RING_SHIP_RADIUS = 25`
-- [x] `GRAZE_RING_ASTEROID_ALPHA = 0.5`
-- [x] `GRAZE_RING_SHIP_ALPHA = 0.3`
-- [x] `GRAZE_COOLDOWN = 1.0`
-- [x] `GRAZE_ZING_FREQ_START = 1000`
-- [x] `GRAZE_ZING_FREQ_END = 2000`
-- [x] `GRAZE_ZING_DURATION = 0.06`
-- [x] `GRAZE_ZING_GAIN = 0.04`
-
----
-
-### `asteroids.js` — Mutable State (add after `killComboBonus`)
-
-- [x] `let impactSparks = [];`
-- [x] `let impactSparksHead = 0;`
-- [x] `let grazeGlows = [];`
-- [x] `let grazeAsteroidCooldowns = new Map();`
-- [x] `let orphanedBulletTrailSegs = [];`
-
----
-
-### `asteroids.js` — Audio (add after `playSplitSound`)
-
-- [x] Add `playImpactTick(freq)`: calls `playTone(freq, 'triangle', IMPACT_TICK_DURATION, IMPACT_TICK_GAIN)`.
-- [x] Add `playGrazeZing()`: oscillator sweep from `GRAZE_ZING_FREQ_START` to `GRAZE_ZING_FREQ_END` over `GRAZE_ZING_DURATION` seconds at gain `GRAZE_ZING_GAIN`. Use `setValueAtTime` + `linearRampToValueAtTime` on `osc.frequency`.
-
----
-
-### `asteroids.js` — Pure Functions (add after `getIronFractureAlpha`)
-
-- [x] Add `getBulletTrailColor(isUFO, t)`:
-  - Target hex: `isUFO ? '#FF4444' : '#00CCFF'`
-  - Parse target into channel integers `{tr, tg, tb}`.
-  - `r = Math.round(255 + (tr - 255) * t)` (same for g, b).
-  - Return `'#' + [r, g, b].map(c => c.toString(16).padStart(2, '0')).join('')`
-  - **Export this function.**
-- [x] Add `checkGraze(shipX, shipY, shipR, ax, ay, ar)`:
-  - `const dist2 = (shipX - ax) ** 2 + (shipY - ay) ** 2`
-  - Return `dist2 < (GRAZE_CHECK_MULT * ar) ** 2 && dist2 >= (shipR + ar) ** 2`
-  - **Export this function.**
-
----
-
-### `asteroids.js` — `init()` (extend existing)
-
-- [x] Pre-allocate `impactSparks` pool: 80 objects `{x:0, y:0, vx:0, vy:0, life:0, maxLife:IMPACT_SPARK_LIFE, len:0, angle:0, isUFO:false}`.
-- [x] Reset `impactSparksHead = 0`, `grazeGlows = []`, `grazeAsteroidCooldowns = new Map()`, `orphanedBulletTrailSegs = []`.
-
----
-
-### `asteroids.js` — `startGame()` and `resetAttract()` (reset new state, both functions)
-
-- [x] `impactSparks.forEach(s => { s.life = 0; })`
-- [x] `impactSparksHead = 0`
-- [x] `grazeGlows = []`
-- [x] `grazeAsteroidCooldowns = new Map()`
-- [x] `orphanedBulletTrailSegs = []`
-
----
-
-### `asteroids.js` — `makeBulletTrailSegs()` (new helper, add before bullet-creation sites)
-
-- [x] Returns array of 8 pre-allocated objects: `{x1:0, y1:0, x2:0, y2:0, life:0, maxLife:BULLET_TRAIL_SEG_LIFE, isUFO:false}`.
-
----
-
-### `asteroids.js` — Bullet Creation Sites (add trail state to each new bullet)
-
-- [x] Single-shot bullet (in `updateShip`): add `prevX: ship.x, prevY: ship.y, isUFO: false, trailSegs: makeBulletTrailSegs(), trailSegHead: 0` to the bullet object literal.
-- [x] Spread-shot bullets: after `getSpreadShotBullets(...)` returns, map over result adding the same 5 fields. **Do NOT modify `getSpreadShotBullets` (pure, exported, tested).**
-- [x] UFO bullet (in `updateUFO`): same 5 fields with `isUFO: true`.
-
----
-
-### `asteroids.js` — `spawnImpactSparks(x, y, bvx, bvy, isUFO)` (new function)
-
-- [x] `const baseAngle = Math.atan2(-bvy, -bvx)` (back-scatter direction from bullet velocity).
-- [x] Loop `IMPACT_SPARK_COUNT` (8) times:
-  - `const angle = baseAngle + (Math.random() - 0.5) * 2 * IMPACT_SPARK_CONE`
-  - `const speed = IMPACT_SPARK_SPEED_MIN + Math.random() * (IMPACT_SPARK_SPEED_MAX - IMPACT_SPARK_SPEED_MIN)`
-  - `const len = IMPACT_SPARK_LEN_MIN + Math.random() * (IMPACT_SPARK_LEN_MAX - IMPACT_SPARK_LEN_MIN)`
-  - Ring-allocate: `const s = impactSparks[impactSparksHead % IMPACT_SPARK_POOL_SIZE]; impactSparksHead++;`
-  - Set: `s.x=x; s.y=y; s.vx=Math.cos(angle)*speed; s.vy=Math.sin(angle)*speed; s.life=IMPACT_SPARK_LIFE; s.maxLife=IMPACT_SPARK_LIFE; s.len=len; s.angle=angle; s.isUFO=isUFO;`
-
----
-
-### `asteroids.js` — `spawnGrazeGlow(ax, ay, ar, sx, sy)` (new function)
-
-- [x] Push two descriptors into `grazeGlows[]`:
-  - Asteroid ring: `{x:ax, y:ay, radius:ar+GRAZE_RING_ASTEROID_EXTRA, life:GRAZE_RING_LIFE, maxLife:GRAZE_RING_LIFE, maxAlpha:GRAZE_RING_ASTEROID_ALPHA}`
-  - Ship ring: `{x:sx, y:sy, radius:GRAZE_RING_SHIP_RADIUS, life:GRAZE_RING_LIFE, maxLife:GRAZE_RING_LIFE, maxAlpha:GRAZE_RING_SHIP_ALPHA}`
-
----
-
-### `asteroids.js` — `updateBulletsInGame(dt)` (extend existing)
-
-- [x] BEFORE `bullets = updateBullets(bullets, dt)`: iterate `bullets`; for any `b` where `b.life - dt <= 0` (expiring this frame), push all segs with `seg.life > 0` into `orphanedBulletTrailSegs` (copy `isUFO` onto each seg).
-- [x] AFTER `bullets = updateBullets(bullets, dt)`: for each surviving bullet `b`:
-  - Write new segment: `const seg = b.trailSegs[b.trailSegHead % 8]; seg.x1=b.prevX; seg.y1=b.prevY; seg.x2=b.x; seg.y2=b.y; seg.life=BULLET_TRAIL_SEG_LIFE; seg.maxLife=BULLET_TRAIL_SEG_LIFE; seg.isUFO=b.isUFO; b.trailSegHead++;`
-  - Update carry: `b.prevX = b.x; b.prevY = b.y;`
-  - Age segs: `b.trailSegs.forEach(s => { if (s.life > 0) s.life -= dt; })`
-- [x] Age orphans: `orphanedBulletTrailSegs = orphanedBulletTrailSegs.filter(s => { s.life -= dt; return s.life > 0; })`
-
----
-
-### `asteroids.js` — `updateUFO(dt)` (extend, mirror of above for UFO bullets)
-
-- [x] Apply orphan-collection, segment-write, prevX/prevY update, and trail-aging logic around `ufo.bullets = updateBullets(ufo.bullets, dt)`.
-
----
-
-### `asteroids.js` — `updateImpactSparks(dt)` (new function)
-
-- [x] For each `s` in `impactSparks` where `s.life > 0`: `s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt;`
-
----
-
-### `asteroids.js` — `updateGrazeGlows(dt)` (new function)
-
-- [x] `grazeGlows.forEach(g => { g.life -= dt; })`
-- [x] `grazeGlows = grazeGlows.filter(g => g.life > 0);`
-
----
-
-### `asteroids.js` — `checkShipGraze(dt)` (new function)
-
-- [x] Guard: return immediately if `!ship || ship.dead || ship.invincibleTimer > 0 || attractMode`.
-- [x] Tick cooldowns: `grazeAsteroidCooldowns.forEach((t, id) => { const next = t - dt; if (next <= 0) grazeAsteroidCooldowns.delete(id); else grazeAsteroidCooldowns.set(id, next); })`
-- [x] For each `a` in `asteroids`:
-  - Skip if `a.cracking` or `grazeAsteroidCooldowns.has(a.id)`.
-  - `if (checkGraze(ship.x, ship.y, SHIP_SIZE * 0.5, a.x, a.y, a.radius * 0.85))`:
-    - `spawnGrazeGlow(a.x, a.y, a.radius, ship.x, ship.y)`
-    - `playGrazeZing()`
-    - `grazeAsteroidCooldowns.set(a.id, GRAZE_COOLDOWN)`
-
----
-
-### `asteroids.js` — `update(dt)` (extend)
-
-- [x] After `updateKillFlashVFX(dt)`, add: `updateImpactSparks(dt); updateGrazeGlows(dt); checkShipGraze(dt);`
-
----
-
-### `asteroids.js` — `checkCollisions()` (extend all 6 bullet-hit branches)
-
-For each of the 5 asteroid branches (volatile, iron-partial, iron-final, crystal, normal) and the UFO branch:
-- [x] Compute impact midpoint before the splice: `const impX = (b.x + a.x) / 2; const impY = (b.y + a.y) / 2;` (use `ufo.x`/`ufo.y` in UFO branch).
-- [x] Call `spawnImpactSparks(impX, impY, b.vx, b.vy, false)` for asteroid branches; `spawnImpactSparks(impX, impY, b.vx, b.vy, true)` for UFO branch.
-- [x] Call `playImpactTick(IMPACT_TICK_FREQ_ASTEROID)` for asteroid branches; `playImpactTick(IMPACT_TICK_FREQ_UFO)` for UFO branch.
-- [x] Both calls go BEFORE `bullets.splice(bi, 1)`.
-
----
-
-### `asteroids.js` — `drawGame()` (insert new draw calls)
-
-- [x] Call `drawBulletTrailSegs()` after `drawExplosionRings()`, before the asteroid `for` loop.
-- [x] Call `drawGrazeGlows()` after UFO bullets are drawn, before `drawParticles()`.
-- [x] Call `drawImpactSparks()` after `drawParticles()`, before the powerups `for` loop.
-
----
-
-### `asteroids.js` — `drawBulletTrailSegs()` (new draw function)
-
-- [x] Collect all segments: iterate `bullets`, `(ufo ? ufo.bullets : [])`, and `orphanedBulletTrailSegs`; for each source, iterate `.trailSegs` (or direct array for orphans).
-- [x] Save/restore `ctx` around the whole function.
-- [x] For each seg where `seg.life > 0`:
-  - `const t = 1 - (seg.life / seg.maxLife)` (0 = fresh/white, 1 = full target color)
-  - `const color = getBulletTrailColor(seg.isUFO, t)`
-  - `ctx.globalAlpha = (seg.life / seg.maxLife) * BULLET_TRAIL_SEG_ALPHA_START`
-  - `ctx.strokeStyle = color; ctx.lineWidth = BULLET_TRAIL_LINE_WIDTH`
-  - `ctx.beginPath(); ctx.moveTo(seg.x1, seg.y1); ctx.lineTo(seg.x2, seg.y2); ctx.stroke()`
-
----
-
-### `asteroids.js` — `drawImpactSparks()` (new draw function)
-
-- [x] `ctx.save(); ctx.lineWidth = 1;`
-- [x] For each `s` in `impactSparks` where `s.life > 0`:
-  - `const isWhite = s.life >= s.maxLife - IMPACT_SPARK_WHITE_THRESHOLD`
-  - `ctx.strokeStyle = isWhite ? '#FFFFFF' : (s.isUFO ? IMPACT_SPARK_COLOR_UFO : IMPACT_SPARK_COLOR_ASTEROID)`
-  - `ctx.globalAlpha = s.life / s.maxLife`
-  - `ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x + Math.cos(s.angle)*s.len, s.y + Math.sin(s.angle)*s.len); ctx.stroke()`
-- [x] `ctx.restore()`
-
----
-
-### `asteroids.js` — `drawGrazeGlows()` (new draw function)
-
-- [x] `ctx.save(); ctx.lineWidth = 1; ctx.strokeStyle = '#FFFFFF';`
-- [x] For each `g` in `grazeGlows`:
-  - `ctx.globalAlpha = g.maxAlpha * (g.life / g.maxLife)`
-  - `ctx.beginPath(); ctx.arc(g.x, g.y, g.radius, 0, Math.PI * 2); ctx.stroke()`
-- [x] `ctx.restore()`
-
----
-
-### `asteroids.js` — `module.exports`
-
-- [x] Add `getBulletTrailColor` to `module.exports`.
-- [x] Add `checkGraze` to `module.exports`.
-
----
-
-### `tests/game.test.js` — Destructured Require
-
-- [x] Add `getBulletTrailColor` and `checkGraze` to the destructured `require('./asteroids')` at the top of the test file.
-
----
-
-### `tests/game.test.js` — New Test Sections
-
-Add both sections before the FINAL `// ===== Final Summary =====` block (there are two summary blocks; insert before the last one only).
-
-- [x] **Section 34: `getBulletTrailColor`**
-  - `assert.strictEqual(getBulletTrailColor(false, 0), '#ffffff')` — t=0: always white
-  - `assert.strictEqual(getBulletTrailColor(false, 1), '#00ccff')` — player full target color
-  - `assert.strictEqual(getBulletTrailColor(true, 0), '#ffffff')` — t=0: always white
-  - `assert.strictEqual(getBulletTrailColor(true, 1), '#ff4444')` — UFO full target color
-  - `assert.strictEqual(getBulletTrailColor(false, 0.5), '#80e6ff')` — player midpoint (r=128, g=230, b=255)
-  - `assert.strictEqual(getBulletTrailColor(true, 0.5), '#ffa2a2')` — UFO midpoint (r=255, g=162, b=162)
-  - `assert.strictEqual(getBulletTrailColor(false, 0.5).length, 7)` — format: 7-char string
-  - `assert.strictEqual(getBulletTrailColor(false, 0.5)[0], '#')` — format: starts with '#'
-
-- [x] **Section 35: `checkGraze`** (all cases; GRAZE_CHECK_MULT=1.5 from module constants)
-  - `assert.strictEqual(checkGraze(0,0,10, 100,0,50), false)` — dist=100 >= grazeR=75: too far
-  - `assert.strictEqual(checkGraze(0,0,10, 70,0,50), true)` — dist=70 in [60, 75): graze zone
-  - `assert.strictEqual(checkGraze(0,0,10, 60,0,50), true)` — dist=60 == collR=60: boundary included (dist2>=collR2: 3600>=3600)
-  - `assert.strictEqual(checkGraze(0,0,10, 55,0,50), false)` — dist=55 < collR=60: inside collision
-  - `assert.strictEqual(checkGraze(0,0,10, 0,0,50), false)` — dist=0: same position (inside)
-  - `assert.strictEqual(checkGraze(0,0,10, 76,0,50), false)` — dist=76 >= grazeR=75: outside graze
-  - `assert.strictEqual(checkGraze(0,0,10, 50,50,60), true)` — diagonal: dist2=5000, grazeR2=8100, collR2=4900: in zone
-
----
+## `asteroids.js`
+
+### 1. Constants (new block after Feature 009 constants)
+- [ ] Add `// Feature 010 — Chain Lightning Weapon` constant block:
+  - `LIGHTNING_CHARGE_MAX = 100`
+  - `LIGHTNING_CHARGE_PER_KILL = 10`
+  - `LIGHTNING_FIRST_RANGE = 250`
+  - `LIGHTNING_CHAIN_RANGE = 150`
+  - `LIGHTNING_MAX_CHAINS = 5`
+  - `LIGHTNING_BOLT_DURATION = 0.3`
+  - `LIGHTNING_BOLT_FADE_START = 0.2`     // bolt starts fading at t=0.2
+  - `LIGHTNING_CHAIN_STAGGER = 0.05`      // seconds between each link appearing
+  - `LIGHTNING_HARMLESS_LENGTH = 80`
+  - `LIGHTNING_VERT_COUNT_MIN = 6`
+  - `LIGHTNING_VERT_COUNT_MAX = 10`
+  - `LIGHTNING_JITTER = 12`              // ±px perpendicular displacement
+  - `LIGHTNING_REGEN_FRAMES = 2`         // regenerate verts every N frames
+  - `LIGHTNING_NODE_RADIUS = 6`
+  - `LIGHTNING_NODE_DURATION = 0.15`
+  - `LIGHTNING_PRIMARY_LINE_WIDTH = 2`
+  - `LIGHTNING_FORK_LINE_WIDTH = 1`
+  - `LIGHTNING_FORK_CHANCE = 0.4`
+  - `LIGHTNING_FORK_LENGTH_MIN = 15`
+  - `LIGHTNING_FORK_LENGTH_MAX = 25`
+  - `LIGHTNING_FIRE_NOISE_DURATION = 0.2`
+  - `LIGHTNING_FIRE_NOISE_GAIN = 0.08`
+  - `LIGHTNING_FIRE_SWEEP_GAIN = 0.05`
+  - `LIGHTNING_FIRE_SWEEP_START = 3000`
+  - `LIGHTNING_FIRE_SWEEP_END = 800`
+  - `LIGHTNING_SNAP_FREQ = 2000`
+  - `LIGHTNING_SNAP_DURATION = 0.015`
+  - `LIGHTNING_SNAP_GAIN = 0.04`
+  - `LIGHTNING_HARMLESS_NOISE_DURATION = 0.08`
+  - `LIGHTNING_HARMLESS_NOISE_GAIN = 0.04`
+  - `LIGHTNING_HUD_WIDTH = 8`
+  - `LIGHTNING_HUD_HEIGHT = 80`
+  - `LIGHTNING_HUD_PULSE_HZ = 3`
+
+### 2. Mutable state section
+- [ ] Add `let lightningBolts = [];`
+- [ ] Add `let lightningNodes = [];`
+- [ ] Add `let eWasDown = false;`
+
+### 3. Audio functions (new, alongside existing play* functions)
+- [ ] Add `playLightningFireSound()`:
+  - `playNoiseBurst(LIGHTNING_FIRE_NOISE_DURATION, LIGHTNING_FIRE_NOISE_GAIN)`
+  - Plus: create oscillator with `linearRampToValueAtTime` sweep from `LIGHTNING_FIRE_SWEEP_START` to `LIGHTNING_FIRE_SWEEP_END` over `LIGHTNING_FIRE_NOISE_DURATION`, gain `LIGHTNING_FIRE_SWEEP_GAIN`
+- [ ] Add `playLightningSnapSound(delaySeconds)`:
+  - `setTimeout(() => playTone(LIGHTNING_SNAP_FREQ, 'square', LIGHTNING_SNAP_DURATION, LIGHTNING_SNAP_GAIN), delaySeconds * 1000)`
+- [ ] Add `playLightningHarmlessSound()`:
+  - `playNoiseBurst(LIGHTNING_HARMLESS_NOISE_DURATION, LIGHTNING_HARMLESS_NOISE_GAIN)`
+
+### 4. Pure functions (new, in the exported pure functions section)
+
+- [ ] Add `getLightningChargeAfterKill(currentCharge, inGame)`:
+  ```
+  if (!inGame) return currentCharge;
+  return Math.min(currentCharge + LIGHTNING_CHARGE_PER_KILL, LIGHTNING_CHARGE_MAX);
+  ```
+
+- [ ] Add `calcLightningJaggedVerts(sx, sy, tx, ty, count)`:
+  - Compute perpendicular unit vector to (tx-sx, ty-sy)
+  - Generate `count` vertices evenly spaced along line, each displaced ±LIGHTNING_JITTER in perpendicular direction (Math.random)
+  - Returns `[{x, y}]` — does NOT include src or tgt endpoints
+
+- [ ] Add `canFireLightning(charge, shipDead, inGame)`:
+  ```
+  return inGame && !shipDead && charge >= LIGHTNING_CHARGE_MAX;
+  ```
+
+- [ ] Add `findLightningTargets(shipX, shipY, asteroidsArr, ufoOrNull, firstRange, chainRange, maxChains)`:
+  - Build a combined candidate list: all asteroids (with `{x, y, isUFO: false, ref}`) + UFO if present (`{x, y, isUFO: true, ref}`)
+  - Step 1: find nearest candidate within `firstRange` of ship; if none, return `[]`
+  - Step 2: greedily chain from last target: find nearest unchained candidate within `chainRange` of last target
+  - Repeat up to `maxChains` total targets
+  - Returns ordered array of `{x, y, isUFO, ref}`
+  - Notes: candidate `x/y` from asteroid `.x/.y`; UFO from `ufoOrNull.x/y`; no same-object twice
+
+### 5. `createShip()` — add `lightningCharge: 0` to returned object
+
+### 6. `startGame()` — after existing resets, add:
+- [ ] `lightningBolts = [];`
+- [ ] `lightningNodes = [];`
+- [ ] `eWasDown = false;`
+
+### 7. `resetAttract()` — after existing resets, add:
+- [ ] `lightningBolts = [];`
+- [ ] `lightningNodes = [];`
+- [ ] `eWasDown = false;`
+
+### 8. New game logic function: `fireLightning()`
+- [ ] Compute ship nose: `const sx = ship.x + Math.cos(ship.angle) * SHIP_SIZE; const sy = ...`
+- [ ] Call `findLightningTargets(ship.x, ship.y, asteroids, ufo, LIGHTNING_FIRST_RANGE, LIGHTNING_CHAIN_RANGE, LIGHTNING_MAX_CHAINS)`
+- [ ] Set `ship.lightningCharge = 0`
+- [ ] If no targets: spawn harmless arc bolt entry (single vanity link from ship nose at `ship.angle` direction, 80px, no target), `playLightningHarmlessSound()`, return
+- [ ] For each target (index `i`):
+  1. If target is asteroid: `score += getTypedAsteroidScore(a.sizeIndex, a.type)`, spawn particles/VFX (reuse existing helpers: `spawnAsteroidExplosion`, `spawnAsteroidTrail`, `spawnKillFlashVFX`, `triggerShake`), call `asteroids = splitAsteroid(a, asteroids)` (handles removal + children). For iron at any HP, force-destroy (skip hp > 1 guard; override score to `getTypedAsteroidScore`).
+  2. If target is UFO: `score += getUFOScore(ufo.size)`, spawn UFO VFX (`spawnAsteroidExplosion`, `spawnUFODestructionTrail`, `spawnKillFlashVFX`), `stopSaucerSound()`, `ufo = null`, reset `ufoSpawnTimer`
+  3. `ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true)`
+  4. `playLightningSnapSound(i * LIGHTNING_CHAIN_STAGGER)`
+- [ ] Build `links` array for visual: index 0 = ship-nose → target[0]; index k = target[k-1] → target[k]
+  - Each link: `{ src: {x,y}, tgt: {x,y}, verts: calcLightningJaggedVerts(...initial...), visibleAt: i * LIGHTNING_CHAIN_STAGGER }`
+- [ ] Push to `lightningBolts`: `{ links, elapsed: 0, maxTime: LIGHTNING_BOLT_DURATION, frameCount: 0 }`
+- [ ] Push to `lightningNodes`: one per target `{ x: tgt.x, y: tgt.y, life: LIGHTNING_NODE_DURATION, maxLife: LIGHTNING_NODE_DURATION }`
+- [ ] `playLightningFireSound()`
+
+### 9. New update functions
+
+- [ ] Add `updateLightningBolts(dt)`:
+  - For each bolt: `bolt.elapsed += dt`, `bolt.frameCount++`
+  - On `bolt.frameCount % LIGHTNING_REGEN_FRAMES === 0`: regenerate `link.verts` for each active link using `calcLightningJaggedVerts`
+  - Remove bolts where `bolt.elapsed >= bolt.maxTime`
+
+- [ ] Add `updateLightningNodes(dt)`:
+  - Decrement `node.life -= dt` for each node
+  - Filter out nodes where `node.life <= 0`
+
+### 10. `updateShip()` — after existing `spaceWasDown` block, add:
+```js
+if (keys['KeyE'] && !eWasDown) {
+    if (canFireLightning(ship.lightningCharge, ship.dead, gameState === 'GAME')) {
+        fireLightning();
+    }
+}
+eWasDown = !!keys['KeyE'];
+```
+
+### 11. `update()` — in GAME block alongside existing update calls, add:
+- [ ] `updateLightningBolts(dt);`
+- [ ] `updateLightningNodes(dt);`
+
+### 12. Charge accumulation — `checkCollisions()`
+- [ ] After each `score +=` line in an asteroid kill path, add:
+  `if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);`
+- [ ] After the UFO kill `score +=`, add the same
+
+### 13. Charge accumulation — `handleVolatileChainExplosion()`
+- [ ] After each `score +=` line inside the while-loop asteroid loop, add:
+  `if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);`
+- [ ] After the UFO kill `score +=`, add the same
+
+### 14. New draw functions
+
+- [ ] Add `drawLightningBolts()`:
+  - For each `bolt` in `lightningBolts`:
+    - Compute `globalAlpha`: `1.0` before `LIGHTNING_BOLT_FADE_START`; ramps to 0 after
+    - For each `link` where `bolt.elapsed >= link.visibleAt`:
+      - Draw jagged polyline src → verts[0] → … → verts[n-1] → tgt; `lineWidth = LIGHTNING_PRIMARY_LINE_WIDTH`, `strokeStyle = '#00FFFF'`
+      - For each segment in the polyline: 40% chance draw a fork: pick midpoint + small perpendicular offset for 3 verts; `lineWidth = LIGHTNING_FORK_LINE_WIDTH`, `strokeStyle = '#4488FF'`, `globalAlpha *= 0.5`
+  - Reset `globalAlpha = 1`
+
+- [ ] Add `drawLightningNodes()`:
+  - For each `node` in `lightningNodes`:
+    - `t = node.life / node.maxLife` (1.0 → 0)
+    - `radius = LIGHTNING_NODE_RADIUS * t`
+    - `alpha = t`
+    - Draw filled white circle at `(node.x, node.y)` radius `radius`
+  - Reset `globalAlpha = 1`
+
+- [ ] Add `drawLightningChargeBar()`:
+  - Position: `bx = WIDTH - 20`, `by = HEIGHT / 2 - LIGHTNING_HUD_HEIGHT / 2`
+  - Border: 1px white rect `(bx - 1, by - 1, LIGHTNING_HUD_WIDTH + 2, LIGHTNING_HUD_HEIGHT + 2)`
+  - Background: `#002244` fill, `(bx, by, LIGHTNING_HUD_WIDTH, LIGHTNING_HUD_HEIGHT)`
+  - Fill height: `fillH = (ship.lightningCharge / LIGHTNING_CHARGE_MAX) * LIGHTNING_HUD_HEIGHT`
+  - Fill gradient (re-compute each frame): `createLinearGradient` from `by + LIGHTNING_HUD_HEIGHT` to `by`; stop 0 `#002244`, stop 0.5 `#00CCFF`, stop 1.0 `#FFFFFF`
+  - Draw fill rect at `(bx, by + LIGHTNING_HUD_HEIGHT - fillH, LIGHTNING_HUD_WIDTH, fillH)`
+  - If `ship.lightningCharge >= LIGHTNING_CHARGE_MAX`: pulse `globalAlpha` at `0.7 + 0.3 * (0.5 + 0.5 * Math.sin(blinkTimer * 2 * Math.PI * LIGHTNING_HUD_PULSE_HZ))`; draw full bar again in white overlay
+
+### 15. `drawGame()` — after `drawAfterimageLines()`, before `drawHUD()`, add:
+- [ ] `drawLightningBolts();`
+- [ ] `drawLightningNodes();`
+
+### 16. `drawHUD()` — at end, before closing, add:
+- [ ] `if (ship && !ship.dead) drawLightningChargeBar();`
+
+### 17. `module.exports` — add to the export object:
+- [ ] `getLightningChargeAfterKill`
+- [ ] `calcLightningJaggedVerts`
+- [ ] `canFireLightning`
+- [ ] `findLightningTargets`

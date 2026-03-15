@@ -20,6 +20,7 @@ Then open [http://localhost:8100](http://localhost:8100) in your browser.
 | Space       | Fire            |
 | C           | Insert coin     |
 | 1           | Start game      |
+| E           | Fire Chain Lightning (requires full charge) |
 > **Power-up collection**: Fly your ship over a floating icon to collect it.
 ## Gameplay
 
@@ -242,13 +243,56 @@ When an asteroid passes within the graze threshold of the ship without making co
 
 ---
 
+## Chain Lightning Weapon
+
+A charge-based special weapon that chains electrical bolts across multiple targets simultaneously.
+
+### Charge Meter
+
+- A **LightningCharge** meter (0–100) is tracked during gameplay.
+- Each enemy kill grants **+10 charge**, capped at 100.
+- A vertical charge bar is displayed on the right side of the HUD.
+- The bar pulses cyan when charge reaches 100 (ready to fire).
+
+### Firing
+
+- Press **E** when charge is at 100 to release the lightning bolt.
+- The bolt chains up to **5 targets**: initial acquisition range **250 px**, subsequent chain range **150 px**.
+- Each struck object is **instantly destroyed** — asteroids (all sizes/types), UFOs, and volatile asteroids.
+- Destruction grants normal score and triggers standard VFX/particles for each target.
+- If no targets are in range, a harmless arc discharge fires and consumes the charge.
+
+### Visuals
+
+- Bolt segments are rendered as **jagged cyan polylines** with forking branches.
+- Bolts flicker and animate for their brief display duration.
+- A bright **node flash** appears at each struck target's position.
+
+### Audio
+
+| Event                  | Sound                                  |
+|------------------------|----------------------------------------|
+| Bolt fired (hits)      | Electrical crackle + sharp snap        |
+| Harmless arc discharge | Soft electrical crackle                |
+
+### Exported Pure Functions
+
+| Function                    | Description                                              |
+|-----------------------------|----------------------------------------------------------|
+| `getLightningChargeAfterKill` | Returns new charge value after a kill (+10, capped 100) |
+| `calcLightningJaggedVerts`   | Generates jagged vertex array for a bolt segment         |
+| `canFireLightning`           | Returns true if charge === 100                           |
+| `findLightningTargets`       | Resolves chain target list from a candidate array        |
+
+---
+
 ## Running Tests
 
 ```bash
 node tests/game.test.js
 ```
 
-261 tests across all gameplay systems.
+302 tests across all gameplay systems.
 
 ## File Structure
 

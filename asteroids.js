@@ -181,6 +181,41 @@ const GRAZE_ZING_FREQ_END           = 2000;
 const GRAZE_ZING_DURATION           = 0.06;
 const GRAZE_ZING_GAIN               = 0.04;
 
+// Feature 010 — Chain Lightning Weapon
+const LIGHTNING_CHARGE_MAX              = 100;
+const LIGHTNING_CHARGE_PER_KILL         = 10;
+const LIGHTNING_FIRST_RANGE             = 250;
+const LIGHTNING_CHAIN_RANGE             = 150;
+const LIGHTNING_MAX_CHAINS              = 5;
+const LIGHTNING_BOLT_DURATION           = 0.3;
+const LIGHTNING_BOLT_FADE_START         = 0.2;     // bolt starts fading at t=0.2
+const LIGHTNING_CHAIN_STAGGER           = 0.05;    // seconds between each link appearing
+const LIGHTNING_HARMLESS_LENGTH         = 80;
+const LIGHTNING_VERT_COUNT_MIN          = 6;
+const LIGHTNING_VERT_COUNT_MAX          = 10;
+const LIGHTNING_JITTER                  = 12;      // ±px perpendicular displacement
+const LIGHTNING_REGEN_FRAMES            = 2;       // regenerate verts every N frames
+const LIGHTNING_NODE_RADIUS             = 6;
+const LIGHTNING_NODE_DURATION           = 0.15;
+const LIGHTNING_PRIMARY_LINE_WIDTH      = 2;
+const LIGHTNING_FORK_LINE_WIDTH         = 1;
+const LIGHTNING_FORK_CHANCE             = 0.4;
+const LIGHTNING_FORK_LENGTH_MIN         = 15;
+const LIGHTNING_FORK_LENGTH_MAX         = 25;
+const LIGHTNING_FIRE_NOISE_DURATION     = 0.2;
+const LIGHTNING_FIRE_NOISE_GAIN         = 0.08;
+const LIGHTNING_FIRE_SWEEP_GAIN         = 0.05;
+const LIGHTNING_FIRE_SWEEP_START        = 3000;
+const LIGHTNING_FIRE_SWEEP_END          = 800;
+const LIGHTNING_SNAP_FREQ               = 2000;
+const LIGHTNING_SNAP_DURATION           = 0.015;
+const LIGHTNING_SNAP_GAIN               = 0.04;
+const LIGHTNING_HARMLESS_NOISE_DURATION = 0.08;
+const LIGHTNING_HARMLESS_NOISE_GAIN     = 0.04;
+const LIGHTNING_HUD_WIDTH               = 8;
+const LIGHTNING_HUD_HEIGHT              = 80;
+const LIGHTNING_HUD_PULSE_HZ            = 3;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -231,6 +266,10 @@ let grazeGlows = [];
 let grazeAsteroidCooldowns = new Map();
 let orphanedBulletTrailSegs = [];
 let _asteroidIdCounter = 0;
+
+let lightningBolts = [];
+let lightningNodes = [];
+let eWasDown = false;
 
 // =============================================================================
 // Audio
@@ -469,6 +508,32 @@ function playKillFlashPing() {
     );
 }
 
+function playLightningFireSound() {
+    playNoiseBurst(LIGHTNING_FIRE_NOISE_DURATION, LIGHTNING_FIRE_NOISE_GAIN);
+    if (!audioCtx) return;
+    try {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(LIGHTNING_FIRE_SWEEP_START, audioCtx.currentTime);
+        osc.frequency.linearRampToValueAtTime(LIGHTNING_FIRE_SWEEP_END, audioCtx.currentTime + LIGHTNING_FIRE_NOISE_DURATION);
+        gain.gain.value = LIGHTNING_FIRE_SWEEP_GAIN;
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + LIGHTNING_FIRE_NOISE_DURATION);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + LIGHTNING_FIRE_NOISE_DURATION);
+    } catch (_) {}
+}
+
+function playLightningSnapSound(delaySeconds) {
+    setTimeout(() => playTone(LIGHTNING_SNAP_FREQ, 'square', LIGHTNING_SNAP_DURATION, LIGHTNING_SNAP_GAIN), delaySeconds * 1000);
+}
+
+function playLightningHarmlessSound() {
+    playNoiseBurst(LIGHTNING_HARMLESS_NOISE_DURATION, LIGHTNING_HARMLESS_NOISE_GAIN);
+}
+
 // =============================================================================
 // Pure functions — exported for testing; take all needed data as parameters
 // =============================================================================
@@ -659,6 +724,103 @@ function checkGraze(shipX, shipY, shipR, ax, ay, ar) {
     const dist2 = (shipX - ax) ** 2 + (shipY - ay) ** 2;
     return dist2 < (GRAZE_CHECK_MULT * ar) ** 2 && dist2 >= (shipR + ar) ** 2;
 }
+
+// Feature 010 — Chain Lightning Weapon pure functions
+
+/**
+ * Returns updated lightning charge after a kill. Clamps to LIGHTNING_CHARGE_MAX.
+ * Does nothing outside of active game (attract mode etc.).
+ */
+function getLightningChargeAfterKill(currentCharge, inGame) {
+    if (!inGame) return currentCharge;
+    const charge = Number.isFinite(currentCharge) ? currentCharge : 0;
+    return Math.min(charge + LIGHTNING_CHARGE_PER_KILL, LIGHTNING_CHARGE_MAX);
+}
+
+/**
+ * Generate jagged vertices along a line segment from (sx, sy) to (tx, ty).
+ * Returns `count` interior vertices displaced \u00b1LIGHTNING_JITTER perpendicularly.
+ */
+function calcLightningJaggedVerts(sx, sy, tx, ty, count) {
+    const dx  = tx - sx;
+    const dy  = ty - sy;
+    const len = Math.hypot(dx, dy) || 1;
+    // Perpendicular unit vector
+    const px = -dy / len;
+    const py =  dx / len;
+    const verts = [];
+    for (let i = 0; i < count; i++) {
+        const t      = (i + 1) / (count + 1);
+        const jitter = (Math.random() * 2 - 1) * LIGHTNING_JITTER;
+        verts.push({
+            x: sx + dx * t + px * jitter,
+            y: sy + dy * t + py * jitter
+        });
+    }
+    return verts;
+}
+
+/**
+ * Returns true when the lightning weapon can be fired.
+ */
+function canFireLightning(charge, shipDead, inGame) {
+    return inGame && !shipDead && charge >= LIGHTNING_CHARGE_MAX;
+}
+
+/**
+ * Greedy chain-target finder for the lightning weapon.
+ * Returns ordered array of { x, y, isUFO, ref }.
+ */
+function findLightningTargets(shipX, shipY, asteroidsArr, ufoOrNull, firstRange, chainRange, maxChains) {
+    const candidates = [];
+    for (const a of asteroidsArr) {
+        candidates.push({ x: a.x, y: a.y, isUFO: false, ref: a });
+    }
+    if (ufoOrNull) {
+        candidates.push({ x: ufoOrNull.x, y: ufoOrNull.y, isUFO: true, ref: ufoOrNull });
+    }
+
+    const targets = [];
+    const used    = new Set();
+
+    // Step 1: nearest candidate within firstRange of ship
+    let nearest     = null;
+    let nearestDist = Infinity;
+    for (const c of candidates) {
+        const dist = Math.hypot(c.x - shipX, c.y - shipY);
+        if (dist < firstRange && dist < nearestDist) {
+            nearestDist = dist;
+            nearest     = c;
+        }
+    }
+    if (!nearest) return [];
+    targets.push(nearest);
+    used.add(nearest.ref);
+
+    // Step 2: greedily chain from last target
+    while (targets.length < maxChains) {
+        const last      = targets[targets.length - 1];
+        let nextTarget  = null;
+        let nextDist    = Infinity;
+        for (const c of candidates) {
+            if (used.has(c.ref)) continue;
+            const dist = Math.hypot(c.x - last.x, c.y - last.y);
+            if (dist < chainRange && dist < nextDist) {
+                nextDist   = dist;
+                nextTarget = c;
+            }
+        }
+        if (!nextTarget) break;
+        targets.push(nextTarget);
+        used.add(nextTarget.ref);
+    }
+
+    return targets;
+}
+
+// =============================================================================
+// Asteroid spawning helpers
+// =============================================================================
 
 /**
  * Construct a new asteroid object. vx/vy are optional; random velocity used if omitted.
@@ -987,7 +1149,8 @@ function createShip() {
         activePowerUp: null,
         activityLevel: 0.0,
         muzzleFlashTimer: 0.0,
-        fireColorBlend: 0.0
+        fireColorBlend: 0.0,
+        lightningCharge: 0
     };
 }
 
@@ -1400,6 +1563,9 @@ function startGame() {
     grazeGlows = [];
     grazeAsteroidCooldowns = new Map();
     orphanedBulletTrailSegs = [];
+    lightningBolts = [];
+    lightningNodes = [];
+    eWasDown = false;
 }
 
 function resetAttract() {
@@ -1419,6 +1585,9 @@ function resetAttract() {
     grazeGlows = [];
     grazeAsteroidCooldowns = new Map();
     orphanedBulletTrailSegs = [];
+    lightningBolts = [];
+    lightningNodes = [];
+    eWasDown = false;
     if (saucerInt) stopSaucerSound();
     spawnAttractAsteroids();
 }
@@ -1495,6 +1664,99 @@ function init() {
 // Update
 // =============================================================================
 
+function fireLightning() {
+    const sx = ship.x + Math.cos(ship.angle) * SHIP_SIZE;
+    const sy = ship.y + Math.sin(ship.angle) * SHIP_SIZE;
+
+    const targets = findLightningTargets(
+        ship.x, ship.y, asteroids, ufo,
+        LIGHTNING_FIRST_RANGE, LIGHTNING_CHAIN_RANGE, LIGHTNING_MAX_CHAINS
+    );
+
+    ship.lightningCharge = 0;
+
+    if (targets.length === 0) {
+        // Harmless arc: vanity bolt from ship nose in facing direction
+        const ex    = sx + Math.cos(ship.angle) * LIGHTNING_HARMLESS_LENGTH;
+        const ey    = sy + Math.sin(ship.angle) * LIGHTNING_HARMLESS_LENGTH;
+        const count = LIGHTNING_VERT_COUNT_MIN + Math.floor(Math.random() * (LIGHTNING_VERT_COUNT_MAX - LIGHTNING_VERT_COUNT_MIN + 1));
+        lightningBolts.push({
+            links: [{ src: { x: sx, y: sy }, tgt: { x: ex, y: ey }, verts: calcLightningJaggedVerts(sx, sy, ex, ey, count), visibleAt: 0 }],
+            elapsed: 0,
+            maxTime: LIGHTNING_BOLT_DURATION,
+            frameCount: 0
+        });
+        playLightningHarmlessSound();
+        return;
+    }
+
+    for (let i = 0; i < targets.length; i++) {
+        const tgt = targets[i];
+        if (tgt.isUFO) {
+            score += getUFOScore(ufo.size);
+            if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
+            spawnAsteroidExplosion(ufo.x, ufo.y);
+            spawnUFODestructionTrail(ufo.x, ufo.y);
+            spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0);
+            stopSaucerSound();
+            ufo = null;
+            ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
+        } else {
+            const a = tgt.ref;
+            score += getTypedAsteroidScore(a.sizeIndex, a.type);
+            if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
+            spawnAsteroidExplosion(a.x, a.y);
+            spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+            spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
+            triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
+            asteroids = splitAsteroid(a, asteroids);
+        }
+        playLightningSnapSound(i * LIGHTNING_CHAIN_STAGGER);
+    }
+
+    // Build visual links
+    const links = [];
+    for (let i = 0; i < targets.length; i++) {
+        const srcPos = i === 0 ? { x: sx, y: sy } : { x: targets[i - 1].x, y: targets[i - 1].y };
+        const tgtPos = { x: targets[i].x, y: targets[i].y };
+        const count  = LIGHTNING_VERT_COUNT_MIN + Math.floor(Math.random() * (LIGHTNING_VERT_COUNT_MAX - LIGHTNING_VERT_COUNT_MIN + 1));
+        links.push({
+            src: srcPos,
+            tgt: tgtPos,
+            verts: calcLightningJaggedVerts(srcPos.x, srcPos.y, tgtPos.x, tgtPos.y, count),
+            visibleAt: i * LIGHTNING_CHAIN_STAGGER
+        });
+    }
+    lightningBolts.push({ links, elapsed: 0, maxTime: LIGHTNING_BOLT_DURATION, frameCount: 0 });
+
+    for (const tgt of targets) {
+        lightningNodes.push({ x: tgt.x, y: tgt.y, life: LIGHTNING_NODE_DURATION, maxLife: LIGHTNING_NODE_DURATION });
+    }
+
+    playLightningFireSound();
+}
+
+function updateLightningBolts(dt) {
+    for (let i = lightningBolts.length - 1; i >= 0; i--) {
+        const bolt = lightningBolts[i];
+        bolt.elapsed += dt;
+        bolt.frameCount++;
+        if (bolt.frameCount % LIGHTNING_REGEN_FRAMES === 0) {
+            for (const link of bolt.links) {
+                link.verts = calcLightningJaggedVerts(link.src.x, link.src.y, link.tgt.x, link.tgt.y, link.verts.length);
+            }
+        }
+        if (bolt.elapsed >= bolt.maxTime) lightningBolts.splice(i, 1);
+    }
+}
+
+function updateLightningNodes(dt) {
+    for (let i = lightningNodes.length - 1; i >= 0; i--) {
+        lightningNodes[i].life -= dt;
+        if (lightningNodes[i].life <= 0) lightningNodes.splice(i, 1);
+    }
+}
+
 function update(dt) {
     blinkTimer += dt;
 
@@ -1528,6 +1790,8 @@ function update(dt) {
     updateImpactSparks(dt); updateGrazeGlows(dt); checkShipGraze(dt);
     updatePowerUpsGame(dt);
     checkCollisions();
+    updateLightningBolts(dt);
+    updateLightningNodes(dt);
 
     // Level complete when all asteroids cleared
     if (asteroids.length === 0) {
@@ -1625,6 +1889,14 @@ function updateShip(dt) {
         }
     }
     spaceWasDown = !!keys['Space'];
+
+    // E key: fire lightning (one-shot on press)
+    if (keys['KeyE'] && !eWasDown) {
+        if (canFireLightning(ship.lightningCharge, ship.dead, gameState === 'GAME')) {
+            fireLightning();
+        }
+    }
+    eWasDown = !!keys['KeyE'];
 }
 
 function updateAsteroidsList(dt) {
@@ -1844,6 +2116,7 @@ function handleVolatileChainExplosion(originAsteroid) {
             if (circleCollide(src.x, src.y, VOLATILE_AOE_RADIUS, a.x, a.y, 0)) {
                 visited.add(a);
                 score += getTypedAsteroidScore(a.sizeIndex, a.type);
+                if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
@@ -1858,6 +2131,7 @@ function handleVolatileChainExplosion(originAsteroid) {
     // UFO within AOE
     if (ufo && circleCollide(originAsteroid.x, originAsteroid.y, VOLATILE_AOE_RADIUS, ufo.x, ufo.y, 0)) {
         score += getUFOScore(ufo.size);
+        if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
         spawnAsteroidExplosion(ufo.x, ufo.y);
         spawnUFODestructionTrail(ufo.x, ufo.y);
         spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0);
@@ -1891,6 +2165,7 @@ function checkCollisions() {
 
             if (aType === 'volatile') {
                 score += getTypedAsteroidScore(a.sizeIndex, 'volatile');
+                if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
                 spawnVolatileExplosionVFX(a.x, a.y);
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playVolatileExplosion();
@@ -1917,6 +2192,7 @@ function checkCollisions() {
             } else if (aType === 'iron') {
                 // Final hit (hp === 1)
                 score += getTypedAsteroidScore(a.sizeIndex, 'iron');
+                if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
@@ -1931,6 +2207,7 @@ function checkCollisions() {
                 break;
             } else if (aType === 'crystal') {
                 score += getTypedAsteroidScore(a.sizeIndex, 'crystal');
+                if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
@@ -1949,6 +2226,7 @@ function checkCollisions() {
             } else {
                 // normal
                 score += getAsteroidScore(a.sizeIndex);
+                if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
@@ -1972,6 +2250,7 @@ function checkCollisions() {
         // Ship bullets → UFO
         if (ufo && circleCollide(b.x, b.y, 2, ufo.x, ufo.y, ufoR)) {
             score += getUFOScore(ufo.size);
+            if (ship) ship.lightningCharge = getLightningChargeAfterKill(ship.lightningCharge, true);
             spawnAsteroidExplosion(ufo.x, ufo.y);
             spawnUFODestructionTrail(ufo.x, ufo.y);
             spawnKillFlashVFX(ufo.x, ufo.y, null, makeUFOVerts(), 0);
@@ -2166,6 +2445,8 @@ function drawGame() {
     }
     drawKillFlashRings();
     drawAfterimageLines();
+    drawLightningBolts();
+    drawLightningNodes();
     drawHUD();
 
     ctx.restore();
@@ -2604,6 +2885,116 @@ function drawAfterimageLines() {
     ctx.globalAlpha = 1;
 }
 
+function drawLightningBolts() {
+    if (!ctx) return;
+    for (const bolt of lightningBolts) {
+        let globalAlpha;
+        if (bolt.elapsed < LIGHTNING_BOLT_FADE_START) {
+            globalAlpha = 1.0;
+        } else {
+            globalAlpha = Math.max(0, 1.0 - (bolt.elapsed - LIGHTNING_BOLT_FADE_START) / (bolt.maxTime - LIGHTNING_BOLT_FADE_START));
+        }
+
+        for (const link of bolt.links) {
+            if (bolt.elapsed < link.visibleAt) continue;
+
+            // Primary jagged polyline
+            ctx.save();
+            ctx.globalAlpha = globalAlpha;
+            ctx.strokeStyle = '#00FFFF';
+            ctx.lineWidth   = LIGHTNING_PRIMARY_LINE_WIDTH;
+            ctx.beginPath();
+            ctx.moveTo(link.src.x, link.src.y);
+            for (const v of link.verts) ctx.lineTo(v.x, v.y);
+            ctx.lineTo(link.tgt.x, link.tgt.y);
+            ctx.stroke();
+
+            // Forks on random segments
+            const allPts = [link.src, ...link.verts, link.tgt];
+            for (let i = 0; i < allPts.length - 1; i++) {
+                if (Math.random() > LIGHTNING_FORK_CHANCE) continue;
+                const a  = allPts[i];
+                const b  = allPts[i + 1];
+                const mx = (a.x + b.x) / 2;
+                const my = (a.y + b.y) / 2;
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const len = Math.hypot(dx, dy) || 1;
+                const px  = -dy / len;
+                const py  =  dx / len;
+                const forkLen    = LIGHTNING_FORK_LENGTH_MIN + Math.random() * (LIGHTNING_FORK_LENGTH_MAX - LIGHTNING_FORK_LENGTH_MIN);
+                const perpOffset = (Math.random() * 2 - 1) * forkLen * 0.5;
+                const fx1 = mx + px * perpOffset;
+                const fy1 = my + py * perpOffset;
+                const forkAngle = Math.atan2(py, px) + (Math.random() - 0.5) * Math.PI * 0.5;
+                const fx2 = fx1 + Math.cos(forkAngle) * forkLen;
+                const fy2 = fy1 + Math.sin(forkAngle) * forkLen;
+                ctx.globalAlpha = globalAlpha * 0.5;
+                ctx.strokeStyle = '#4488FF';
+                ctx.lineWidth   = LIGHTNING_FORK_LINE_WIDTH;
+                ctx.beginPath();
+                ctx.moveTo(mx, my);
+                ctx.lineTo(fx1, fy1);
+                ctx.lineTo(fx2, fy2);
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+    }
+    ctx.globalAlpha = 1;
+}
+
+function drawLightningNodes() {
+    if (!ctx) return;
+    ctx.save();
+    for (const node of lightningNodes) {
+        const t      = node.life / node.maxLife;
+        const radius = Math.max(0.1, LIGHTNING_NODE_RADIUS * t);
+        ctx.globalAlpha = t;
+        ctx.fillStyle   = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+}
+
+function drawLightningChargeBar() {
+    if (!ship || !ctx) return;
+    const bx = WIDTH - 20;
+    const by = HEIGHT / 2 - LIGHTNING_HUD_HEIGHT / 2;
+
+    // Border
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth   = 1;
+    ctx.strokeRect(bx - 1, by - 1, LIGHTNING_HUD_WIDTH + 2, LIGHTNING_HUD_HEIGHT + 2);
+
+    // Background
+    ctx.fillStyle = '#002244';
+    ctx.fillRect(bx, by, LIGHTNING_HUD_WIDTH, LIGHTNING_HUD_HEIGHT);
+
+    // Fill bar
+    const fillH = (ship.lightningCharge / LIGHTNING_CHARGE_MAX) * LIGHTNING_HUD_HEIGHT;
+    if (fillH > 0) {
+        const grad = ctx.createLinearGradient(0, by + LIGHTNING_HUD_HEIGHT, 0, by);
+        grad.addColorStop(0,   '#002244');
+        grad.addColorStop(0.5, '#00CCFF');
+        grad.addColorStop(1.0, '#FFFFFF');
+        ctx.fillStyle = grad;
+        ctx.fillRect(bx, by + LIGHTNING_HUD_HEIGHT - fillH, LIGHTNING_HUD_WIDTH, fillH);
+    }
+
+    // Pulse overlay when fully charged
+    if (ship.lightningCharge >= LIGHTNING_CHARGE_MAX) {
+        const pulseAlpha = 0.7 + 0.3 * (0.5 + 0.5 * Math.sin(blinkTimer * 2 * Math.PI * LIGHTNING_HUD_PULSE_HZ));
+        ctx.globalAlpha = pulseAlpha;
+        ctx.fillStyle   = '#FFFFFF';
+        ctx.fillRect(bx, by, LIGHTNING_HUD_WIDTH, LIGHTNING_HUD_HEIGHT);
+        ctx.globalAlpha = 1;
+    }
+}
+
 function drawShieldBubble(s) {
     const r = SHIELD_RADIUS_MIN +
               (SHIELD_RADIUS_MAX - SHIELD_RADIUS_MIN) * 0.5 * (1 + Math.sin(blinkTimer * Math.PI * 2));
@@ -2722,6 +3113,7 @@ function drawHUD() {
     // Lives icons
     for (let i = 0; i < lives; i++) drawMiniShip(20 + i * 26, 68);
     drawPowerUpHUD();
+    if (ship && !ship.dead) drawLightningChargeBar();
 }
 
 function drawMiniShip(cx, cy) {
@@ -2810,5 +3202,9 @@ if (typeof module !== 'undefined') {
         getIronFractureAlpha,
         getBulletTrailColor,
         checkGraze,
+        getLightningChargeAfterKill,
+        calcLightningJaggedVerts,
+        canFireLightning,
+        findLightningTargets,
     };
 }

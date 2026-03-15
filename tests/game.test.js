@@ -37,6 +37,10 @@ const {
     getIronFractureAlpha,
     getBulletTrailColor,
     checkGraze,
+    getLightningChargeAfterKill,
+    calcLightningJaggedVerts,
+    canFireLightning,
+    findLightningTargets,
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -1419,6 +1423,264 @@ test('PDA: shipR=0 (zero-radius ship), dist=70, ar=50 → true', () => {
 test('PDA: ar=-50 (negative radius) → false', () => {
     // Negative asteroid radius is nonsensical; guard must return false
     assert.strictEqual(checkGraze(0, 0, 10, 55, 0, -50), false);
+});
+
+// ===== 36. getLightningChargeAfterKill =====
+console.log('\n--- 36. getLightningChargeAfterKill ---');
+
+test('(0, true) → 10', () => {
+    assert.strictEqual(getLightningChargeAfterKill(0, true), 10);
+});
+
+test('(50, true) → 60', () => {
+    assert.strictEqual(getLightningChargeAfterKill(50, true), 60);
+});
+
+test('(90, true) → 100 (capped at max)', () => {
+    assert.strictEqual(getLightningChargeAfterKill(90, true), 100);
+});
+
+test('(100, true) → 100 (already at max, no overflow)', () => {
+    assert.strictEqual(getLightningChargeAfterKill(100, true), 100);
+});
+
+test('(99, true) → 100 (ceiling clamp)', () => {
+    assert.strictEqual(getLightningChargeAfterKill(99, true), 100);
+});
+
+test('(0, false) → 0 (attract mode: charge unchanged)', () => {
+    assert.strictEqual(getLightningChargeAfterKill(0, false), 0);
+});
+
+test('(50, false) → 50 (attract mode: no change)', () => {
+    assert.strictEqual(getLightningChargeAfterKill(50, false), 50);
+});
+
+test('(100, false) → 100 (attract mode: no change)', () => {
+    assert.strictEqual(getLightningChargeAfterKill(100, false), 100);
+});
+
+test('result is always finite for numeric input with inGame=true', () => {
+    const result = getLightningChargeAfterKill(42, true);
+    assert.ok(Number.isFinite(result), `expected finite number, got ${result}`);
+});
+
+test('result never exceeds 100 for any starting value >= 0 with inGame=true', () => {
+    for (const v of [0, 10, 50, 90, 95, 99, 100, 200]) {
+        const result = getLightningChargeAfterKill(v, true);
+        assert.ok(result <= 100, `expected <= 100, got ${result} for input ${v}`);
+    }
+});
+
+test('(null, true) → returns a finite number (null coerces to 0, result is 10)', () => {
+    const result = getLightningChargeAfterKill(null, true);
+    assert.ok(Number.isFinite(result), `expected finite number, got ${result}`);
+});
+
+test('(undefined, true) → returns a finite number (guard replaces undefined with 0)', () => {
+    const result = getLightningChargeAfterKill(undefined, true);
+    assert.ok(Number.isFinite(result), `expected finite number, got ${result}`);
+});
+
+// ===== 37. calcLightningJaggedVerts =====
+console.log('\n--- 37. calcLightningJaggedVerts ---');
+
+test('count=6 → returned array has exactly 6 elements', () => {
+    const v = calcLightningJaggedVerts(0, 0, 100, 0, 6);
+    assert.strictEqual(v.length, 6);
+});
+
+test('count=10 → returned array has exactly 10 elements', () => {
+    const v = calcLightningJaggedVerts(0, 0, 100, 0, 10);
+    assert.strictEqual(v.length, 10);
+});
+
+test('count=1 → returned array has exactly 1 element', () => {
+    const v = calcLightningJaggedVerts(0, 0, 100, 0, 1);
+    assert.strictEqual(v.length, 1);
+});
+
+test('all elements have finite x and y properties', () => {
+    const v = calcLightningJaggedVerts(0, 0, 100, 50, 6);
+    for (const pt of v) {
+        assert.ok(Number.isFinite(pt.x), `x not finite: ${pt.x}`);
+        assert.ok(Number.isFinite(pt.y), `y not finite: ${pt.y}`);
+    }
+});
+
+test('horizontal segment: x in (-10, 110), y in [-12, 12]', () => {
+    // Run multiple times to account for randomness
+    for (let trial = 0; trial < 20; trial++) {
+        const v = calcLightningJaggedVerts(0, 0, 100, 0, 6);
+        for (const pt of v) {
+            assert.ok(pt.x > -10 && pt.x < 110, `x=${pt.x} out of range (-10, 110)`);
+            assert.ok(pt.y >= -12 && pt.y <= 12, `y=${pt.y} out of range [-12, 12]`);
+        }
+    }
+});
+
+test('vertical segment: y in (-10, 110), x in [-12, 12]', () => {
+    for (let trial = 0; trial < 20; trial++) {
+        const v = calcLightningJaggedVerts(0, 0, 0, 100, 6);
+        for (const pt of v) {
+            assert.ok(pt.y > -10 && pt.y < 110, `y=${pt.y} out of range (-10, 110)`);
+            assert.ok(pt.x >= -12 && pt.x <= 12, `x=${pt.x} out of range [-12, 12]`);
+        }
+    }
+});
+
+test('count=0 → returns empty array []', () => {
+    const v = calcLightningJaggedVerts(0, 0, 100, 0, 0);
+    assert.deepStrictEqual(v, []);
+});
+
+test('null coordinates (treated as 0) → all verts have finite x and y', () => {
+    const v = calcLightningJaggedVerts(null, null, 100, 0, 4);
+    assert.strictEqual(v.length, 4, `expected 4 verts, got ${v.length}`);
+    for (const pt of v) {
+        assert.ok(Number.isFinite(pt.x), `x not finite: ${pt.x}`);
+        assert.ok(Number.isFinite(pt.y), `y not finite: ${pt.y}`);
+    }
+});
+
+// ===== 38. canFireLightning =====
+console.log('\n--- 38. canFireLightning ---');
+
+test('(100, false, true) → true', () => {
+    assert.strictEqual(canFireLightning(100, false, true), true);
+});
+
+test('(99, false, true) → false (charge one below threshold)', () => {
+    assert.strictEqual(canFireLightning(99, false, true), false);
+});
+
+test('(100, true, true) → false (ship is dead)', () => {
+    assert.strictEqual(canFireLightning(100, true, true), false);
+});
+
+test('(100, false, false) → false (not in GAME state)', () => {
+    assert.strictEqual(canFireLightning(100, false, false), false);
+});
+
+test('(0, false, true) → false (zero charge)', () => {
+    assert.strictEqual(canFireLightning(0, false, true), false);
+});
+
+test('(0, false, false) → false', () => {
+    assert.strictEqual(canFireLightning(0, false, false), false);
+});
+
+test('(100, true, false) → false (dead + wrong state)', () => {
+    assert.strictEqual(canFireLightning(100, true, false), false);
+});
+
+test('result is a boolean for all inputs', () => {
+    assert.strictEqual(typeof canFireLightning(100, false, true), 'boolean');
+    assert.strictEqual(typeof canFireLightning(0, true, false), 'boolean');
+});
+
+test('(null, false, true) → returns a boolean (null charge < threshold)', () => {
+    const result = canFireLightning(null, false, true);
+    assert.strictEqual(typeof result, 'boolean');
+});
+
+test('(undefined, false, true) → returns a boolean (undefined charge < threshold)', () => {
+    const result = canFireLightning(undefined, false, true);
+    assert.strictEqual(typeof result, 'boolean');
+});
+
+// ===== 39. findLightningTargets =====
+console.log('\n--- 39. findLightningTargets ---');
+
+function makeLitAsteroid(x, y, id) {
+    return { x, y, radius: 20, isUFO: false, id, sizeIndex: 0, type: 'normal' };
+}
+
+test('empty asteroid array, no UFO → returns []', () => {
+    const result = findLightningTargets(0, 0, [], null, 250, 150, 5);
+    assert.deepStrictEqual(result, []);
+});
+
+test('single asteroid at dist 200 (within firstRange=250) → length 1 with correct ref', () => {
+    const a = makeLitAsteroid(200, 0, 1);
+    const result = findLightningTargets(0, 0, [a], null, 250, 150, 5);
+    assert.strictEqual(result.length, 1);
+    assert.strictEqual(result[0].ref, a);
+});
+
+test('single asteroid at dist 300 (outside firstRange=250) → []', () => {
+    const a = makeLitAsteroid(300, 0, 1);
+    const result = findLightningTargets(0, 0, [a], null, 250, 150, 5);
+    assert.deepStrictEqual(result, []);
+});
+
+test('single asteroid at exactly firstRange distance → [] (exclusive <)', () => {
+    const a = makeLitAsteroid(250, 0, 1);
+    const result = findLightningTargets(0, 0, [a], null, 250, 150, 5);
+    assert.deepStrictEqual(result, []);
+});
+
+test('two asteroids A(dist 100) and B(dist 50 from A, dist 150 from ship) → [A, B]', () => {
+    const A = makeLitAsteroid(100, 0, 1);
+    const B = makeLitAsteroid(150, 0, 2); // dist from ship=150, dist from A=50
+    const result = findLightningTargets(0, 0, [A, B], null, 250, 150, 5);
+    assert.strictEqual(result.length, 2);
+    assert.strictEqual(result[0].ref, A);
+    assert.strictEqual(result[1].ref, B);
+});
+
+test('greedy: nearer asteroid (dist 80) selected first', () => {
+    const near = makeLitAsteroid(80, 0, 1);
+    const far  = makeLitAsteroid(200, 0, 2);
+    const result = findLightningTargets(0, 0, [far, near], null, 250, 150, 5);
+    assert.strictEqual(result[0].ref, near);
+});
+
+test('UFO only, within firstRange → length 1, isUFO === true', () => {
+    const ufoObj = { x: 100, y: 0, size: 'large' };
+    const result = findLightningTargets(0, 0, [], ufoObj, 250, 150, 5);
+    assert.strictEqual(result.length, 1);
+    assert.strictEqual(result[0].isUFO, true);
+});
+
+test('both asteroid and UFO within firstRange, UFO nearer → first target is UFO', () => {
+    const a   = makeLitAsteroid(200, 0, 1);
+    const ufoObj = { x: 100, y: 0, size: 'large' };
+    const result = findLightningTargets(0, 0, [a], ufoObj, 250, 150, 5);
+    assert.strictEqual(result[0].isUFO, true);
+});
+
+test('chain capped at maxChains=5: 7 asteroids in chain → length <= 5', () => {
+    // 7 asteroids in a line, each 100px apart (within chainRange=150)
+    const chain = [];
+    for (let i = 0; i < 7; i++) {
+        chain.push(makeLitAsteroid(i * 100, 0, i + 1));
+    }
+    const result = findLightningTargets(0, 0, chain, null, 250, 150, 5);
+    assert.ok(result.length <= 5, `expected <= 5, got ${result.length}`);
+});
+
+test('no duplicate refs in returned array', () => {
+    const chain = [];
+    for (let i = 0; i < 6; i++) {
+        chain.push(makeLitAsteroid(i * 100, 0, i + 1));
+    }
+    const result = findLightningTargets(0, 0, chain, null, 250, 150, 5);
+    const refs = result.map(r => r.ref);
+    const unique = new Set(refs);
+    assert.strictEqual(unique.size, refs.length, 'duplicate refs found in result');
+});
+
+test('integration: getLightningChargeAfterKill accumulates charge correctly over 10 sequential kills', () => {
+    let charge = 0;
+    for (let kill = 1; kill <= 10; kill++) {
+        charge = getLightningChargeAfterKill(charge, true);
+        const expected = Math.min(kill * 10, 100);
+        assert.strictEqual(charge, expected, `after kill ${kill}: expected ${expected}, got ${charge}`);
+    }
+    // 11th kill: already at max, charge must remain capped
+    charge = getLightningChargeAfterKill(charge, true);
+    assert.strictEqual(charge, 100, 'charge must remain capped at 100 after 11th kill');
 });
 
 // ===== Final Summary =====
