@@ -15,7 +15,12 @@ const {
     decrementLives,
     nextLevelAsteroidCount,
     isSafeSpawnPosition,
-    aimAngle
+    aimAngle,
+    makePowerUp,
+    updatePowerUps,
+    shouldSpawnPowerUp,
+    getMaxBullets,
+    getSpreadShotBullets
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -365,6 +370,199 @@ test('(0,0) → (-1,0): angle=PI (left)', () => {
 test('same point (5,5) → (5,5): degenerate, angle=0', () => {
     const result = aimAngle(5, 5, 5, 5);
     assert.strictEqual(result, 0);
+});
+
+// ===== 14. makePowerUp =====
+console.log('\n--- makePowerUp ---');
+
+test('makePowerUp returns correct x, y, type', () => {
+    const p = makePowerUp(100, 200, 'shield');
+    assert.ok(p.x === 100 && p.y === 200 && p.type === 'shield');
+});
+
+test('life initialized to 8', () => {
+    const p = makePowerUp(100, 200, 'shield');
+    assert.strictEqual(p.life, 8);
+});
+
+test('angle initialized to 0', () => {
+    const p = makePowerUp(100, 200, 'shield');
+    assert.strictEqual(p.angle, 0);
+});
+
+test('rotSpeed initialized to Math.PI/3', () => {
+    const p = makePowerUp(100, 200, 'shield');
+    assert.ok(Math.abs(p.rotSpeed - Math.PI / 3) < 1e-9);
+});
+
+test('vx and vy are finite numbers', () => {
+    const p = makePowerUp(100, 200, 'shield');
+    assert.ok(Number.isFinite(p.vx) && Number.isFinite(p.vy));
+});
+
+test('drift speed is 30 px/s', () => {
+    const p = makePowerUp(100, 200, 'shield');
+    assert.ok(Math.abs(Math.hypot(p.vx, p.vy) - 30) < 0.01);
+});
+
+test('all four types produce valid objects', () => {
+    assert.ok(['shield', 'rapidfire', 'spreadshot', 'extralife'].every(t => makePowerUp(0, 0, t).type === t));
+});
+
+// ===== 15. updatePowerUps =====
+console.log('\n--- updatePowerUps ---');
+
+function makePU(x, y, life, vx = 30, vy = 0) {
+    return { x, y, vx, vy, life, angle: 0, rotSpeed: Math.PI / 3 };
+}
+
+test('empty array returns []', () => {
+    const result = updatePowerUps([], 0.1, 800, 600);
+    assert.strictEqual(result.length, 0);
+});
+
+test('life > dt: persists with decremented life', () => {
+    const result = updatePowerUps([makePU(100, 100, 8)], 0.1, 800, 600);
+    assert.ok(result.length === 1 && Math.abs(result[0].life - 7.9) < 1e-9);
+});
+
+test('life === dt: power-up removed', () => {
+    const result = updatePowerUps([makePU(100, 100, 0.1)], 0.1, 800, 600);
+    assert.strictEqual(result.length, 0);
+});
+
+test('life < dt: power-up removed', () => {
+    const result = updatePowerUps([makePU(100, 100, 0.05)], 0.1, 800, 600);
+    assert.strictEqual(result.length, 0);
+});
+
+test('position updates by vx*dt, vy*dt', () => {
+    const result = updatePowerUps([makePU(100, 200, 8, 30, 0)], 1.0, 800, 600);
+    assert.ok(Math.abs(result[0].x - 130) < 1e-9 && Math.abs(result[0].y - 200) < 1e-9);
+});
+
+test('x<0 wraps to width', () => {
+    const result = updatePowerUps([makePU(-1, 100, 8, 0, 0)], 0.016, 800, 600);
+    assert.strictEqual(result[0].x, 800);
+});
+
+test('y<0 wraps to height', () => {
+    const result = updatePowerUps([makePU(100, -1, 8, 0, 0)], 0.016, 800, 600);
+    assert.strictEqual(result[0].y, 600);
+});
+
+test('angle updates by rotSpeed*dt', () => {
+    const result = updatePowerUps([makePU(100, 100, 8)], 0.1, 800, 600);
+    assert.ok(Math.abs(result[0].angle - (Math.PI / 3 * 0.1)) < 1e-9);
+});
+
+test('only expired entries removed from multi-element array', () => {
+    const pu1 = makePU(100, 100, 8);
+    const pu2 = makePU(200, 200, 0.05);
+    const result = updatePowerUps([pu1, pu2], 0.1, 800, 600);
+    assert.strictEqual(result.length, 1);
+    assert.ok(Math.abs(result[0].x - (100 + 30 * 0.1)) < 1e-9);
+});
+
+// ===== 16. shouldSpawnPowerUp =====
+console.log('\n--- shouldSpawnPowerUp ---');
+
+test('large asteroid (sizeIndex=0) never spawns', () => {
+    assert.strictEqual(shouldSpawnPowerUp(0, 0.03), false);
+});
+
+test('large asteroid with roll=0.0 never spawns', () => {
+    assert.strictEqual(shouldSpawnPowerUp(0, 0.0), false);
+});
+
+test('medium (sizeIndex=1) roll below threshold -> true', () => {
+    assert.strictEqual(shouldSpawnPowerUp(1, 0.049), true);
+});
+
+test('small (sizeIndex=2) roll below threshold -> true', () => {
+    assert.strictEqual(shouldSpawnPowerUp(2, 0.001), true);
+});
+
+test('medium roll exactly at threshold (0.05) -> false (strict <)', () => {
+    assert.strictEqual(shouldSpawnPowerUp(1, 0.05), false);
+});
+
+test('medium roll above threshold -> false', () => {
+    assert.strictEqual(shouldSpawnPowerUp(1, 0.06), false);
+});
+
+test('small roll=0.0 -> true', () => {
+    assert.strictEqual(shouldSpawnPowerUp(2, 0.0), true);
+});
+
+// ===== 17. getMaxBullets =====
+console.log('\n--- getMaxBullets ---');
+
+test('null -> MAX_BULLETS (4)', () => {
+    assert.strictEqual(getMaxBullets(null), 4);
+});
+
+test('undefined -> 4', () => {
+    assert.strictEqual(getMaxBullets(undefined), 4);
+});
+
+test('{type:shield} -> 4', () => {
+    assert.strictEqual(getMaxBullets({ type: 'shield' }), 4);
+});
+
+test('{type:rapidfire} -> 8', () => {
+    assert.strictEqual(getMaxBullets({ type: 'rapidfire' }), 8);
+});
+
+test('{type:spreadshot} -> 4', () => {
+    assert.strictEqual(getMaxBullets({ type: 'spreadshot' }), 4);
+});
+
+test('{type:extralife} -> 4', () => {
+    assert.strictEqual(getMaxBullets({ type: 'extralife' }), 4);
+});
+
+// ===== 18. getSpreadShotBullets =====
+console.log('\n--- getSpreadShotBullets ---');
+
+test('returns exactly 3 bullets', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.strictEqual(result.length, 3);
+});
+
+test('all bullets have required fields', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.ok(result.every(b => 'x' in b && 'y' in b && 'vx' in b && 'vy' in b && 'life' in b));
+});
+
+test('all bullets have life === 1.4', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.ok(result.every(b => b.life === 1.4));
+});
+
+test('center bullet (index 1) travels along ship angle', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.ok(Math.abs(Math.atan2(result[1].vy, result[1].vx)) < 1e-9);
+});
+
+test('left bullet (index 0) travels at angle -PI/18 from ship angle', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.ok(Math.abs(Math.atan2(result[0].vy, result[0].vx) - (-Math.PI / 18)) < 1e-6);
+});
+
+test('right bullet (index 2) travels at angle +PI/18 from ship angle', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.ok(Math.abs(Math.atan2(result[2].vy, result[2].vx) - (Math.PI / 18)) < 1e-6);
+});
+
+test('all bullets originate at ship nose (x + cos(angle)*20)', () => {
+    const result = getSpreadShotBullets(400, 300, 0, 0, 0);
+    assert.ok(result.every(b => Math.abs(b.x - 420) < 1e-9 && Math.abs(b.y - 300) < 1e-9));
+});
+
+test('ship velocity is added to bullet velocity', () => {
+    const result = getSpreadShotBullets(400, 300, 50, 25, 0);
+    assert.ok(Math.abs(result[1].vx - (50 + 550)) < 1e-9 && Math.abs(result[1].vy - 25) < 1e-9);
 });
 
 // ===== Summary =====

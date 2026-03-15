@@ -20,7 +20,7 @@ Then open [http://localhost:8100](http://localhost:8100) in your browser.
 | Space       | Fire            |
 | C           | Insert coin     |
 | 1           | Start game      |
-
+> **Power-up collection**: Fly your ship over a floating icon to collect it.
 ## Gameplay
 
 - **Attract Mode**: The game runs a demo loop when no credits are inserted.
@@ -28,6 +28,23 @@ Then open [http://localhost:8100](http://localhost:8100) in your browser.
 - **Asteroids**: Three sizes — large, medium, and small. Larger asteroids split into smaller ones when shot.
 - **UFOs**: Two types — large (inaccurate) and small (accurate/dangerous).
 - **Scoring**: Points are awarded for destroying asteroids and UFOs. Higher scores are rewarded for smaller targets.
+
+## Power-Ups
+
+Destroying a medium or small asteroid has a 5% chance to drop a power-up at the destruction point. Power-ups drift across the screen and despawn after 8 seconds if not collected.
+
+| Power-Up       | Icon                  | Color   | Effect                                                                  | Duration |
+|----------------|-----------------------|---------|-------------------------------------------------------------------------|----------|
+| **Shield**     | Cyan hexagon          | Cyan    | Wraps the ship in a protective bubble that absorbs one hit, then breaks. | 10 s     |
+| **Rapid Fire** | Orange double-triangle | Orange  | Doubles fire rate; raises max simultaneous bullets from 4 to 8.         | 10 s     |
+| **Spread Shot**| Magenta triple-dot    | Magenta | Each trigger press fires 3 bullets in a −10°/0°/+10° fan.              | 10 s     |
+| **Extra Life** | Green plus sign       | Green   | Grants one extra life immediately; does not replace an active power-up. | Instant  |
+
+### Notes
+- Only one timed power-up (Shield, Rapid Fire, Spread Shot) can be active at a time; collecting a new one replaces the current one and resets the timer.
+- The active power-up type and a shrinking timer bar are shown in the HUD below the score.
+- The Shield bubble pulses visually; when it breaks it emits a cyan particle burst.
+- Power-ups do not appear during attract mode.
 
 ## Running Tests
 
@@ -41,4 +58,4 @@ node tests/game.test.js
 |-----------------------|----------------------------------------------|
 | `index.html`          | Entry point; sets up the canvas and loads the game |
 | `asteroids.js`        | All game logic, rendering, and audio         |
-| `tests/game.test.js`  | Automated test suite (60 tests)              |
+| `tests/game.test.js`  | Automated test suite                         |

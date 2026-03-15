@@ -9,7 +9,18 @@ const TURN_SPEED     = Math.PI;       // radians/s (180 deg/s)
 const THRUST_ACC     = 250;           // pixels/s^2
 const BULLET_SPEED   = 550;           // pixels/s
 const BULLET_LIFE    = 1.4;           // seconds
-const MAX_BULLETS    = 6;
+const MAX_BULLETS             = 4;
+const RAPID_FIRE_MAX_BULLETS  = 8;
+
+const POWERUP_SPEED           = 30;
+const POWERUP_ROT_SPEED       = Math.PI / 3;
+const POWERUP_LIFETIME        = 8;
+const POWERUP_DURATION        = 10;
+const POWERUP_SPAWN_CHANCE    = 0.05;
+const SPREAD_SHOT_OFFSETS     = [-Math.PI / 18, 0, Math.PI / 18];
+const SHIELD_RADIUS_MIN       = 18;
+const SHIELD_RADIUS_MAX       = 22;
+const SHIELD_BREAK_COUNT      = 12;
 
 const ASTEROID_SIZES       = [80, 40, 20];          // radii by sizeIndex
 const ASTEROID_SPEED_MIN   = 50;
@@ -61,6 +72,7 @@ let particles       = [];
 let ufo             = null;
 let ufoSpawnTimer   = 0;
 let attractAsteroids = [];
+let powerups         = [];
 
 let keys         = {};
 let lastTime     = 0;
@@ -172,6 +184,18 @@ function stopSaucerSound() {
 function playFireSound()          { playTone(800, 'square', 0.05, 0.3); }
 function playAsteroidExplosion()  { playNoiseBurst(0.3, 0.3, 2000); }
 function playShipExplosion()      { playNoiseBurst(0.8, 0.4, 800); }
+
+function playPowerUpCollect() {
+    if (!audioCtx) return;
+    playTone(523, 'square', 0.05, 0.25);
+    setTimeout(() => playTone(659, 'square', 0.05, 0.25), 50);
+    setTimeout(() => playTone(784, 'square', 0.05, 0.25), 100);
+}
+
+function playShieldBreak() {
+    if (!audioCtx) return;
+    playNoiseBurst(0.1, 0.3);
+}
 
 // =============================================================================
 // Pure functions — exported for testing; take all needed data as parameters
@@ -340,6 +364,71 @@ function canFire(bulletsArr, maxBullets) {
 }
 
 /**
+ * Create a new power-up at (x, y) of given type with random drift velocity.
+ */
+function makePowerUp(x, y, type) {
+    const a = Math.random() * Math.PI * 2;
+    return {
+        x, y, type,
+        vx: Math.cos(a) * POWERUP_SPEED,
+        vy: Math.sin(a) * POWERUP_SPEED,
+        angle: 0,
+        rotSpeed: POWERUP_ROT_SPEED,
+        life: POWERUP_LIFETIME
+    };
+}
+
+/**
+ * Advance all power-ups: move, rotate, decrement life, remove expired, wrap edges.
+ * @returns {object[]} new filtered array
+ */
+function updatePowerUps(arr, dt, width, height) {
+    const out = [];
+    for (const p of arr) {
+        const newLife = p.life - dt;
+        if (newLife <= 0) continue;
+        const newAngle = p.angle + p.rotSpeed * dt;
+        const nx = p.x + p.vx * dt;
+        const ny = p.y + p.vy * dt;
+        const w  = wrapPosition(nx, ny, width, height);
+        out.push({ ...p, x: w.x, y: w.y, angle: newAngle, life: newLife });
+    }
+    return out;
+}
+
+/**
+ * Returns true if a power-up should spawn when an asteroid of sizeIndex is destroyed.
+ * Only medium (1) and small (2) asteroids can drop power-ups.
+ */
+function shouldSpawnPowerUp(sizeIndex, roll) {
+    return sizeIndex >= 1 && roll < POWERUP_SPAWN_CHANCE;
+}
+
+/**
+ * Returns max bullet count based on active power-up type.
+ */
+function getMaxBullets(activePowerUp) {
+    return activePowerUp && activePowerUp.type === 'rapidfire'
+        ? RAPID_FIRE_MAX_BULLETS
+        : MAX_BULLETS;
+}
+
+/**
+ * Build the 3-bullet spread shot array from the ship's current state.
+ */
+function getSpreadShotBullets(sx, sy, svx, svy, angle) {
+    const noseX = sx + Math.cos(angle) * SHIP_SIZE;
+    const noseY = sy + Math.sin(angle) * SHIP_SIZE;
+    return SPREAD_SHOT_OFFSETS.map(offset => ({
+        x:    noseX,
+        y:    noseY,
+        vx:   svx + Math.cos(angle + offset) * BULLET_SPEED,
+        vy:   svy + Math.sin(angle + offset) * BULLET_SPEED,
+        life: BULLET_LIFE
+    }));
+}
+
+/**
  * Compute next game state given current state and a discrete event.
  * @param {'ATTRACT'|'GAME'|'GAME_OVER'} state
  * @param {'coin'|'start'|'lives_zero'|'timeout'} event
@@ -414,7 +503,8 @@ function createShip() {
         thrusting: false,
         dead: false,
         respawnTimer: 0,
-        invincibleTimer: 0
+        invincibleTimer: 0,
+        activePowerUp: null
     };
 }
 
@@ -597,6 +687,7 @@ function startGame() {
     asteroids  = [];
     bullets    = [];
     particles  = [];
+    powerups   = [];
     ufo        = null;
     ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
     ship = createShip();
@@ -609,6 +700,7 @@ function resetAttract() {
     asteroids    = [];
     bullets      = [];
     particles    = [];
+    powerups     = [];
     ufo          = null;
     ship         = null;
     if (saucerInt) stopSaucerSound();
@@ -689,10 +781,12 @@ function update(dt) {
 
     // ---- GAME ----
     updateShip(dt);
+    tickShipPowerUp(dt);
     updateAsteroidsList(dt);
     updateBulletsInGame(dt);
     updateUFO(dt);
     updateParticles(dt);
+    updatePowerUpsGame(dt);
     checkCollisions();
 
     // Level complete when all asteroids cleared
@@ -760,15 +854,19 @@ function updateShip(dt) {
 
     // Fire (one-shot on press)
     if (keys['Space'] && !spaceWasDown) {
-        if (canFire(bullets, MAX_BULLETS)) {
-            const noseX = ship.x + Math.cos(ship.angle) * SHIP_SIZE;
-            const noseY = ship.y + Math.sin(ship.angle) * SHIP_SIZE;
-            bullets.push({
-                x: noseX, y: noseY,
-                vx: ship.vx + Math.cos(ship.angle) * BULLET_SPEED,
-                vy: ship.vy + Math.sin(ship.angle) * BULLET_SPEED,
-                life: BULLET_LIFE
-            });
+        if (canFire(bullets, getMaxBullets(ship.activePowerUp))) {
+            if (ship.activePowerUp && ship.activePowerUp.type === 'spreadshot') {
+                bullets.push(...getSpreadShotBullets(ship.x, ship.y, ship.vx, ship.vy, ship.angle));
+            } else {
+                const noseX = ship.x + Math.cos(ship.angle) * SHIP_SIZE;
+                const noseY = ship.y + Math.sin(ship.angle) * SHIP_SIZE;
+                bullets.push({
+                    x: noseX, y: noseY,
+                    vx: ship.vx + Math.cos(ship.angle) * BULLET_SPEED,
+                    vy: ship.vy + Math.sin(ship.angle) * BULLET_SPEED,
+                    life: BULLET_LIFE
+                });
+            }
             playFireSound();
         }
     }
@@ -797,6 +895,49 @@ function updateParticles(dt) {
         p.life -= dt;
         if (p.life <= 0) particles.splice(i, 1);
     }
+}
+
+function updatePowerUpsGame(dt) {
+    powerups = updatePowerUps(powerups, dt, WIDTH, HEIGHT);
+}
+
+function tickShipPowerUp(dt) {
+    if (!ship || !ship.activePowerUp) return;
+    if (ship.activePowerUp.type === 'extralife') return;
+    ship.activePowerUp.timer -= dt;
+    if (ship.activePowerUp.timer <= 0) ship.activePowerUp = null;
+}
+
+function spawnShieldBreak(x, y) {
+    for (let i = 0; i < SHIELD_BREAK_COUNT; i++) {
+        const a  = (i / SHIELD_BREAK_COUNT) * Math.PI * 2;
+        const sp = 150 + Math.random() * 80;
+        particles.push({
+            x, y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life: 0.5, maxLife: 0.5,
+            type: 'segment',
+            x1: Math.cos(a) * 4,  y1: Math.sin(a) * 4,
+            x2: Math.cos(a) * 10, y2: Math.sin(a) * 10,
+            color: '#0ff'
+        });
+    }
+}
+
+function breakShield() {
+    spawnShieldBreak(ship.x, ship.y);
+    playShieldBreak();
+    ship.activePowerUp = null;
+}
+
+function collectPowerUp(pu) {
+    if (pu.type === 'extralife') {
+        lives++;
+    } else {
+        ship.activePowerUp = { type: pu.type, timer: POWERUP_DURATION };
+    }
+    playPowerUpCollect();
 }
 
 function killShip() {
@@ -837,6 +978,10 @@ function checkCollisions() {
                 spawnAsteroidExplosion(a.x, a.y);
                 playAsteroidExplosion();
                 asteroids = splitAsteroid(a, asteroids);
+                if (shouldSpawnPowerUp(a.sizeIndex, Math.random())) {
+                    const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
+                    powerups.push(makePowerUp(a.x, a.y, types[Math.floor(Math.random() * 4)]));
+                }
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -871,22 +1016,71 @@ function checkCollisions() {
         }
     }
 
+    // Asteroids destroy uncollected power-ups
+    for (let pi = powerups.length - 1; pi >= 0; pi--) {
+        for (const a of asteroids) {
+            if (circleCollide(a.x, a.y, a.radius * 0.85, powerups[pi].x, powerups[pi].y, 12)) {
+                spawnAsteroidExplosion(powerups[pi].x, powerups[pi].y);
+                powerups.splice(pi, 1);
+                break;
+            }
+        }
+    }
+
+    // UFO bullets destroy uncollected power-ups
+    if (ufo) {
+        for (let bi = ufo.bullets.length - 1; bi >= 0; bi--) {
+            for (let pi = powerups.length - 1; pi >= 0; pi--) {
+                if (circleCollide(ufo.bullets[bi].x, ufo.bullets[bi].y, 2, powerups[pi].x, powerups[pi].y, 12)) {
+                    spawnAsteroidExplosion(powerups[pi].x, powerups[pi].y);
+                    powerups.splice(pi, 1);
+                    ufo.bullets.splice(bi, 1);
+                    break;
+                }
+            }
+        }
+    }
+
     // Ship → asteroids / UFO / UFO bullets (only when not invincible or dead)
     if (!ship || ship.dead || ship.invincibleTimer > 0) return;
 
+    // Ship collects power-ups
+    for (let pi = powerups.length - 1; pi >= 0; pi--) {
+        const pu = powerups[pi];
+        if (circleCollide(ship.x, ship.y, SHIP_SIZE * 0.5, pu.x, pu.y, 12)) {
+            collectPowerUp(pu);
+            powerups.splice(pi, 1);
+        }
+    }
+
     for (const a of asteroids) {
         if (circleCollide(ship.x, ship.y, shipR, a.x, a.y, a.radius * 0.85)) {
-            killShip(); return;
+            if (ship.activePowerUp && ship.activePowerUp.type === 'shield') {
+                breakShield();
+            } else {
+                killShip();
+            }
+            return;
         }
     }
 
     if (ufo) {
         if (circleCollide(ship.x, ship.y, shipR, ufo.x, ufo.y, ufoR)) {
-            killShip(); return;
+            if (ship.activePowerUp && ship.activePowerUp.type === 'shield') {
+                breakShield();
+            } else {
+                killShip();
+            }
+            return;
         }
         for (const b of ufo.bullets) {
             if (circleCollide(b.x, b.y, 2, ship.x, ship.y, shipR)) {
-                killShip(); return;
+                if (ship.activePowerUp && ship.activePowerUp.type === 'shield') {
+                    breakShield();
+                } else {
+                    killShip();
+                }
+                return;
             }
         }
     }
@@ -958,6 +1152,10 @@ function drawGame() {
     }
 
     drawParticles();
+    for (const p of powerups) drawPowerUp(p);
+    if (ship && !ship.dead && ship.activePowerUp && ship.activePowerUp.type === 'shield') {
+        drawShieldBubble(ship);
+    }
     drawHUD();
 }
 
@@ -1039,7 +1237,7 @@ function drawParticles() {
         const alpha = Math.max(0, p.life / p.maxLife);
         ctx.globalAlpha = alpha;
         if (p.type === 'segment') {
-            ctx.strokeStyle = '#fff';
+            ctx.strokeStyle = p.color || '#fff';
             ctx.lineWidth   = 2;
             ctx.beginPath();
             ctx.moveTo(p.x + p.x1, p.y + p.y1);
@@ -1051,6 +1249,108 @@ function drawParticles() {
         }
         ctx.globalAlpha = 1;
     }
+}
+
+function drawShieldBubble(s) {
+    const r = SHIELD_RADIUS_MIN +
+              (SHIELD_RADIUS_MAX - SHIELD_RADIUS_MIN) * 0.5 * (1 + Math.sin(blinkTimer * Math.PI * 2));
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.strokeStyle = '#0ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + SHIP_SIZE, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawPowerUp(p) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+    const pulse = 0.5 + 0.5 * Math.sin(blinkTimer * Math.PI * 4);
+
+    let color;
+    let drawShape;
+    if (p.type === 'shield') {
+        color = '#0ff';
+        drawShape = (scale) => {
+            ctx.beginPath();
+            for (let i = 0; i < 6; i++) {
+                const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+                const r = 10 * scale;
+                if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+                else         ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+            }
+            ctx.closePath();
+            ctx.stroke();
+        };
+    } else if (p.type === 'rapidfire') {
+        color = '#f80';
+        drawShape = (scale) => {
+            const s = 10 * scale;
+            ctx.beginPath();
+            ctx.moveTo(s, 0); ctx.lineTo(-s * 0.5, -s * 0.6); ctx.lineTo(-s * 0.5, s * 0.6);
+            ctx.closePath(); ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(s * 0.5, 0); ctx.lineTo(-s, -s * 0.6); ctx.lineTo(-s, s * 0.6);
+            ctx.closePath(); ctx.stroke();
+        };
+    } else if (p.type === 'spreadshot') {
+        color = '#f0f';
+        drawShape = (scale) => {
+            const r = 3 * scale;
+            const offsets = [[-Math.PI / 9, 1], [0, 0], [Math.PI / 9, 1]];
+            for (const [a, d] of offsets) {
+                const ox = Math.cos(a - Math.PI / 2) * 8 * scale * d;
+                const oy = Math.sin(a - Math.PI / 2) * 8 * scale * d;
+                ctx.beginPath();
+                ctx.arc(ox, oy, r, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+        };
+    } else { // extralife
+        color = '#0f0';
+        drawShape = (scale) => {
+            const h = 7 * scale;
+            ctx.beginPath();
+            ctx.moveTo(-h, 0); ctx.lineTo(h, 0);
+            ctx.moveTo(0, -h); ctx.lineTo(0, h);
+            ctx.stroke();
+        };
+    }
+
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.3;
+    ctx.lineWidth = 1;
+    ctx.save(); ctx.scale(1.4, 1.4); drawShape(1); ctx.restore();
+
+    ctx.globalAlpha = pulse;
+    ctx.lineWidth = 2;
+    drawShape(1);
+
+    ctx.globalAlpha = 1;
+    ctx.restore();
+}
+
+function drawPowerUpHUD() {
+    if (!ship || !ship.activePowerUp || ship.activePowerUp.type === 'extralife') return;
+    const pu = ship.activePowerUp;
+    const colors = { shield: '#0ff', rapidfire: '#f80', spreadshot: '#f0f' };
+    const c = colors[pu.type] || '#fff';
+    const barW = 80;
+    const barH = 4;
+    const bx = 20;
+    const by = 85;
+    const fill = Math.max(0, pu.timer / POWERUP_DURATION) * barW;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(bx, by, barW, barH);
+    ctx.fillStyle = c;
+    ctx.fillRect(bx, by, fill, barH);
+    ctx.fillStyle = c;
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(pu.type.toUpperCase(), bx, by - 3);
 }
 
 function drawHUD() {
@@ -1068,6 +1368,7 @@ function drawHUD() {
 
     // Lives icons
     for (let i = 0; i < lives; i++) drawMiniShip(20 + i * 26, 68);
+    drawPowerUpHUD();
 }
 
 function drawMiniShip(cx, cy) {
@@ -1134,6 +1435,11 @@ if (typeof module !== 'undefined') {
         decrementLives,
         nextLevelAsteroidCount,
         isSafeSpawnPosition,
-        aimAngle
+        aimAngle,
+        makePowerUp,
+        updatePowerUps,
+        shouldSpawnPowerUp,
+        getMaxBullets,
+        getSpreadShotBullets
     };
 }
