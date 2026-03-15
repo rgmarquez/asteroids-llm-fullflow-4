@@ -76,6 +76,25 @@ const TRAIL_UFO_COUNT = 25;
 const EXPLOSION_RING_EXPAND = 200;           // px/s radius growth
 const EXPLOSION_RING_LIFE = 0.4;
 
+// Feature 005 — Special Asteroid Types
+const CRYSTAL_SPEED_MULT      = 1.2;
+const IRON_SPEED_MULT         = 0.8;
+const VOLATILE_AOE_RADIUS     = 120;
+const IRON_HP                 = 3;
+const IRON_FLASH_DURATION     = 0.05;
+const IRON_SPARK_COUNT        = 8;
+const IRON_SPARK_SPEED_MIN    = 80;
+const IRON_SPARK_SPEED_MAX    = 150;
+const IRON_SPARK_LIFE         = 0.2;
+const VOLATILE_PARTICLE_COUNT = 40;
+const CRYSTAL_TYPE_CHANCE     = 0.10;
+const VOLATILE_TYPE_CHANCE    = 0.10;
+const IRON_TYPE_CHANCE        = 0.05;
+const SPECIAL_TYPES_MIN_WAVE  = 3;
+const CRYSTAL_SCORE_MULT      = 1.5;
+const VOLATILE_SCORE_MULT     = 2.0;
+const IRON_SCORE_MULT         = 2.0;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -232,6 +251,39 @@ function playShieldBreak() {
     playNoiseBurst(0.1, 0.3);
 }
 
+function playCrystalShatter() {
+    if (!audioCtx) return;
+    try {
+        const bufSize = Math.floor(audioCtx.sampleRate * 0.2);
+        const buf     = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+        const data    = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+        const src  = audioCtx.createBufferSource();
+        src.buffer = buf;
+        const filt = audioCtx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.value = 3000;
+        filt.Q.value = 1.0;
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.3;
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.2);
+        src.connect(filt);
+        filt.connect(gain);
+        gain.connect(audioCtx.destination);
+        src.start();
+    } catch (_) {}
+}
+
+function playVolatileExplosion() {
+    if (!audioCtx) return;
+    playTone(80, 'sine', 0.4, 0.45);
+    setTimeout(() => playNoiseBurst(0.3, 0.3), 100);
+}
+
+function playIronHit() {
+    playTone(800, 'square', 0.05, 0.35);
+}
+
 // =============================================================================
 // Pure functions — exported for testing; take all needed data as parameters
 // =============================================================================
@@ -277,15 +329,35 @@ function generateAsteroidVerts(radius) {
 }
 
 /**
- * Construct a new asteroid object. vx/vy are optional; random velocity used if omitted.
+ * Generate sharp, angular crystal vertices using bimodal alternating radii.
+ * Even indices → outer spike (1.1r), odd indices → inner notch (0.55r), ±8% jitter.
  */
-function makeAsteroid(x, y, sizeIndex, vx, vy) {
+function generateCrystalVerts(radius) {
+    const n = ASTEROID_VERTS_MIN +
+              Math.floor(Math.random() * (ASTEROID_VERTS_MAX - ASTEROID_VERTS_MIN + 1));
+    const verts = [];
+    for (let i = 0; i < n; i++) {
+        const a    = (i / n) * Math.PI * 2;
+        const base = (i % 2 === 0) ? radius * 1.1 : radius * 0.55;
+        const r    = base * (1 + (Math.random() * 2 - 1) * 0.08);
+        verts.push({ x: Math.cos(a) * r, y: Math.sin(a) * r });
+    }
+    return verts;
+}
+
+/**
+ * Construct a new asteroid object. vx/vy are optional; random velocity used if omitted.
+ * @param {string} [type='normal'] - 'normal' | 'crystal' | 'volatile' | 'iron'
+ */
+function makeAsteroid(x, y, sizeIndex, vx, vy, type = 'normal') {
     const radius = ASTEROID_SIZES[sizeIndex];
     let avx = vx;
     let avy = vy;
     if (avx === undefined || avy === undefined) {
-        const speed = ASTEROID_SPEED_MIN +
-                      Math.random() * (ASTEROID_SPEED_MAX - ASTEROID_SPEED_MIN);
+        let speed = ASTEROID_SPEED_MIN +
+                    Math.random() * (ASTEROID_SPEED_MAX - ASTEROID_SPEED_MIN);
+        if (type === 'crystal') speed *= CRYSTAL_SPEED_MULT;
+        else if (type === 'iron') speed *= IRON_SPEED_MULT;
         const a = Math.random() * Math.PI * 2;
         avx = Math.cos(a) * speed;
         avy = Math.sin(a) * speed;
@@ -295,9 +367,12 @@ function makeAsteroid(x, y, sizeIndex, vx, vy) {
         vx: avx, vy: avy,
         sizeIndex,
         radius,
-        verts: generateAsteroidVerts(radius),
+        type,
+        verts: type === 'crystal' ? generateCrystalVerts(radius) : generateAsteroidVerts(radius),
         angle: 0,
-        rotSpeed: (Math.random() - 0.5) * 2
+        rotSpeed: (Math.random() - 0.5) * 2,
+        hp: type === 'iron' ? IRON_HP : 1,
+        flashTimer: 0
     };
 }
 
@@ -340,6 +415,32 @@ function getAsteroidScore(sizeIndex) {
 /** Score for destroying a UFO by size string. */
 function getUFOScore(size) {
     return UFO_SCORE[size];
+}
+
+/**
+ * Assign a special asteroid type from a uniform random roll in [0, 1).
+ * @param {number} roll
+ * @returns {'crystal'|'volatile'|'iron'|'normal'}
+ */
+function assignAsteroidType(roll) {
+    if (roll < CRYSTAL_TYPE_CHANCE) return 'crystal';
+    if (roll < CRYSTAL_TYPE_CHANCE + VOLATILE_TYPE_CHANCE) return 'volatile';
+    if (roll < CRYSTAL_TYPE_CHANCE + VOLATILE_TYPE_CHANCE + IRON_TYPE_CHANCE) return 'iron';
+    return 'normal';
+}
+
+/**
+ * Score for destroying an asteroid, accounting for special type multipliers.
+ * @param {number} sizeIndex
+ * @param {string} type
+ * @returns {number} integer score
+ */
+function getTypedAsteroidScore(sizeIndex, type) {
+    const base = ASTEROID_SCORE_VALUES[sizeIndex];
+    if (type === 'crystal') return Math.round(base * CRYSTAL_SCORE_MULT);
+    if (type === 'volatile') return Math.round(base * VOLATILE_SCORE_MULT);
+    if (type === 'iron') return Math.round(base * IRON_SCORE_MULT);
+    return base;
 }
 
 /**
@@ -587,7 +688,10 @@ function spawnAsteroids(count, sizeIndex, shipX, shipY) {
             }
             attempts++;
         } while (!isSafeSpawnPosition(x, y, sx, sy, MIN_DIST) && attempts < 30);
-        asteroids.push(makeAsteroid(x, y, sizeIndex));
+        const type = level >= SPECIAL_TYPES_MIN_WAVE
+            ? assignAsteroidType(Math.random())
+            : 'normal';
+        asteroids.push(makeAsteroid(x, y, sizeIndex, undefined, undefined, type));
     }
 }
 
@@ -724,6 +828,38 @@ function spawnUFODestructionTrail(x, y) {
 
 function spawnExplosionRing(x, y, color) {
     explosionRings.push({ x, y, radius: 0, color, life: EXPLOSION_RING_LIFE, maxLife: EXPLOSION_RING_LIFE });
+}
+
+function spawnIronSparks(x, y) {
+    for (let i = 0; i < IRON_SPARK_COUNT; i++) {
+        const a  = Math.random() * Math.PI * 2;
+        const sp = IRON_SPARK_SPEED_MIN + Math.random() * (IRON_SPARK_SPEED_MAX - IRON_SPARK_SPEED_MIN);
+        particles.push({
+            x, y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life: IRON_SPARK_LIFE, maxLife: IRON_SPARK_LIFE,
+            type: 'spark',
+            color: '#FFFF00'
+        });
+    }
+}
+
+function spawnVolatileExplosionVFX(x, y) {
+    spawnExplosionRing(x, y, '#FF6600');
+    const colors = ['#FF6600', '#FF4400'];
+    for (let i = 0; i < VOLATILE_PARTICLE_COUNT; i++) {
+        const a  = Math.random() * Math.PI * 2;
+        const sp = PARTICLE_SPEED_MIN + Math.random() * (PARTICLE_SPEED_MAX - PARTICLE_SPEED_MIN);
+        particles.push({
+            x, y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life: PARTICLE_LIFE, maxLife: PARTICLE_LIFE,
+            type: 'spark',
+            color: colors[i % 2]
+        });
+    }
 }
 
 // =============================================================================
@@ -1020,6 +1156,7 @@ function updateAsteroidsList(dt) {
         const w = wrapPosition(a.x, a.y, WIDTH, HEIGHT);
         a.x = w.x; a.y = w.y;
         a.angle += a.rotSpeed * dt;
+        a.flashTimer = Math.max(0, (a.flashTimer || 0) - dt);
     }
 }
 
@@ -1137,6 +1274,52 @@ function killShip() {
 // Collision detection
 // =============================================================================
 
+/**
+ * Handle a volatile asteroid AOE explosion using an iterative queue.
+ * The origin and any asteroid within VOLATILE_AOE_RADIUS are destroyed.
+ * Chain reactions occur if another volatile asteroid is in range.
+ * A destroyed volatile cannot re-trigger itself (visited Set guard).
+ */
+function handleVolatileChainExplosion(originAsteroid) {
+    const visited = new Set();
+    const queue   = [originAsteroid];
+    visited.add(originAsteroid);
+
+    while (queue.length > 0) {
+        const src = queue.shift();
+        for (const a of asteroids) {
+            if (visited.has(a)) continue;
+            if (circleCollide(src.x, src.y, VOLATILE_AOE_RADIUS, a.x, a.y, 0)) {
+                visited.add(a);
+                score += getTypedAsteroidScore(a.sizeIndex, a.type);
+                spawnAsteroidExplosion(a.x, a.y);
+                spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
+                if (a.type === 'volatile') queue.push(a);
+            }
+        }
+    }
+
+    asteroids = asteroids.filter(a => !visited.has(a));
+
+    // UFO within AOE
+    if (ufo && circleCollide(originAsteroid.x, originAsteroid.y, VOLATILE_AOE_RADIUS, ufo.x, ufo.y, 0)) {
+        score += getUFOScore(ufo.size);
+        spawnAsteroidExplosion(ufo.x, ufo.y);
+        spawnUFODestructionTrail(ufo.x, ufo.y);
+        stopSaucerSound();
+        ufo = null;
+        ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
+    }
+
+    // Ship within AOE
+    if (ship && !ship.dead && ship.invincibleTimer <= 0) {
+        if (circleCollide(originAsteroid.x, originAsteroid.y, VOLATILE_AOE_RADIUS, ship.x, ship.y, 0)) {
+            killShip();
+        }
+    }
+}
+
 function checkCollisions() {
     const shipR = SHIP_SIZE * 0.5;
     const ufoR  = 16;
@@ -1147,7 +1330,54 @@ function checkCollisions() {
         let hit = false;
         for (let ai = asteroids.length - 1; ai >= 0; ai--) {
             const a = asteroids[ai];
-            if (circleCollide(b.x, b.y, 2, a.x, a.y, a.radius * 0.85)) {
+            if (!circleCollide(b.x, b.y, 2, a.x, a.y, a.radius * 0.85)) continue;
+
+            const aType = a.type || 'normal';
+
+            if (aType === 'volatile') {
+                score += getTypedAsteroidScore(a.sizeIndex, 'volatile');
+                spawnVolatileExplosionVFX(a.x, a.y);
+                playVolatileExplosion();
+                triggerShake(SHAKE_LARGE);
+                handleVolatileChainExplosion(a);
+                bullets.splice(bi, 1);
+                hit = true;
+                break;
+            } else if (aType === 'iron' && a.hp > 1) {
+                a.hp--;
+                a.flashTimer = IRON_FLASH_DURATION;
+                spawnIronSparks(a.x, a.y);
+                playIronHit();
+                triggerShake(SHAKE_SMALL);
+                bullets.splice(bi, 1);
+                hit = true;
+                break;
+            } else if (aType === 'iron') {
+                // Final hit (hp === 1)
+                score += getTypedAsteroidScore(a.sizeIndex, 'iron');
+                spawnAsteroidExplosion(a.x, a.y);
+                spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                playAsteroidExplosion();
+                triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
+                asteroids = splitAsteroid(a, asteroids);
+                bullets.splice(bi, 1);
+                hit = true;
+                break;
+            } else if (aType === 'crystal') {
+                score += getTypedAsteroidScore(a.sizeIndex, 'crystal');
+                spawnAsteroidExplosion(a.x, a.y);
+                spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
+                playCrystalShatter();
+                triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
+                asteroids = splitAsteroid(a, asteroids);
+                // Guaranteed power-up drop
+                const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
+                powerups.push(makePowerUp(a.x, a.y, types[Math.floor(Math.random() * 4)]));
+                bullets.splice(bi, 1);
+                hit = true;
+                break;
+            } else {
+                // normal
                 score += getAsteroidScore(a.sizeIndex);
                 spawnAsteroidExplosion(a.x, a.y);
                 spawnAsteroidTrail(a.x, a.y, a.sizeIndex);
@@ -1397,15 +1627,59 @@ function drawAsteroid(a) {
     ctx.save();
     ctx.translate(a.x, a.y);
     ctx.rotate(a.angle);
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth   = 2;
-    ctx.beginPath();
-    ctx.moveTo(a.verts[0].x, a.verts[0].y);
-    for (let i = 1; i < a.verts.length; i++) {
-        ctx.lineTo(a.verts[i].x, a.verts[i].y);
+
+    const aType = a.type || 'normal';
+
+    if (aType === 'crystal') {
+        ctx.strokeStyle = '#00FFFF';
+        ctx.lineWidth   = 2;
+        ctx.beginPath();
+        ctx.moveTo(a.verts[0].x, a.verts[0].y);
+        for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+        // Inner glow: 50% scale, 20% opacity
+        ctx.save();
+        ctx.scale(0.5, 0.5);
+        ctx.globalAlpha = 0.2;
+        ctx.strokeStyle = '#00FFFF';
+        ctx.beginPath();
+        ctx.moveTo(a.verts[0].x, a.verts[0].y);
+        for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+    } else if (aType === 'volatile') {
+        // Sinusoidal pulse: alpha 0.6 to 1.0 at 3 Hz
+        const pulseAlpha = 0.6 + 0.4 * (0.5 + 0.5 * Math.sin(blinkTimer * 2 * Math.PI * 3));
+        ctx.globalAlpha = pulseAlpha;
+        ctx.strokeStyle = '#FF4400';
+        ctx.lineWidth   = 2;
+        ctx.beginPath();
+        ctx.moveTo(a.verts[0].x, a.verts[0].y);
+        for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+    } else if (aType === 'iron') {
+        ctx.strokeStyle = (a.flashTimer > 0) ? '#FFFFFF' : '#AAAA44';
+        ctx.lineWidth   = 3;
+        ctx.beginPath();
+        ctx.moveTo(a.verts[0].x, a.verts[0].y);
+        for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+    } else {
+        // normal
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth   = 2;
+        ctx.beginPath();
+        ctx.moveTo(a.verts[0].x, a.verts[0].y);
+        for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
     }
-    ctx.closePath();
-    ctx.stroke();
+
     ctx.restore();
 }
 
@@ -1440,7 +1714,7 @@ function drawParticles() {
             ctx.lineTo(p.x + p.x2, p.y + p.y2);
             ctx.stroke();
         } else {
-            ctx.fillStyle = '#fff';
+            ctx.fillStyle = p.color || '#fff';
             ctx.fillRect(p.x - 1, p.y - 1, 2, 2);
         }
         ctx.globalAlpha = 1;
@@ -1664,6 +1938,8 @@ if (typeof module !== 'undefined') {
         getSpreadShotBullets,
         decayShakeIntensity,
         calcShakeOffset,
-        getAsteroidTrailCount
+        getAsteroidTrailCount,
+        assignAsteroidType,
+        getTypedAsteroidScore
     };
 }

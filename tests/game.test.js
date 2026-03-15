@@ -23,7 +23,9 @@ const {
     getSpreadShotBullets,
     decayShakeIntensity,
     calcShakeOffset,
-    getAsteroidTrailCount
+    getAsteroidTrailCount,
+    assignAsteroidType,
+    getTypedAsteroidScore
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -687,6 +689,132 @@ test('sizeIndex=3 (out-of-bounds high) → undefined', () => {
 
 test('sizeIndex=null (null coercion) → undefined', () => {
     assert.strictEqual(getAsteroidTrailCount(null), undefined);
+});
+
+// ===== 22. assignAsteroidType =====
+console.log('\n--- assignAsteroidType ---');
+
+test("roll=0.00 → 'crystal'", () => {
+    assert.strictEqual(assignAsteroidType(0.00), 'crystal');
+});
+
+test("roll=0.09 → 'crystal'", () => {
+    assert.strictEqual(assignAsteroidType(0.09), 'crystal');
+});
+
+test("roll=0.10 → 'volatile' (exact lower boundary)", () => {
+    assert.strictEqual(assignAsteroidType(0.10), 'volatile');
+});
+
+test("roll=0.19 → 'volatile'", () => {
+    assert.strictEqual(assignAsteroidType(0.19), 'volatile');
+});
+
+test("roll=0.20 → 'iron' (exact lower boundary)", () => {
+    assert.strictEqual(assignAsteroidType(0.20), 'iron');
+});
+
+test("roll=0.24 → 'iron'", () => {
+    assert.strictEqual(assignAsteroidType(0.24), 'iron');
+});
+
+test("roll=0.25 → 'normal' (exact lower boundary)", () => {
+    assert.strictEqual(assignAsteroidType(0.25), 'normal');
+});
+
+test("roll=0.50 → 'normal'", () => {
+    assert.strictEqual(assignAsteroidType(0.50), 'normal');
+});
+
+test("roll=0.999 → 'normal'", () => {
+    assert.strictEqual(assignAsteroidType(0.999), 'normal');
+});
+
+test("roll=null (coerces to 0) → 'crystal'", () => {
+    assert.strictEqual(assignAsteroidType(null), 'crystal');
+});
+
+test("roll=undefined (all comparisons false) → 'normal'", () => {
+    assert.strictEqual(assignAsteroidType(undefined), 'normal');
+});
+
+test("roll=-1 (below all thresholds) → 'crystal'", () => {
+    assert.strictEqual(assignAsteroidType(-1), 'crystal');
+});
+
+test("roll=1.0 (above all thresholds) → 'normal'", () => {
+    assert.strictEqual(assignAsteroidType(1.0), 'normal');
+});
+
+// ===== 23. getTypedAsteroidScore =====
+console.log('\n--- getTypedAsteroidScore ---');
+
+test('normal large → 20', () => {
+    assert.strictEqual(getTypedAsteroidScore(0, 'normal'), 20);
+});
+
+test('normal medium → 50', () => {
+    assert.strictEqual(getTypedAsteroidScore(1, 'normal'), 50);
+});
+
+test('normal small → 100', () => {
+    assert.strictEqual(getTypedAsteroidScore(2, 'normal'), 100);
+});
+
+test('crystal large → 30', () => {
+    assert.strictEqual(getTypedAsteroidScore(0, 'crystal'), 30);
+});
+
+test('crystal medium → 75', () => {
+    assert.strictEqual(getTypedAsteroidScore(1, 'crystal'), 75);
+});
+
+test('crystal small → 150', () => {
+    assert.strictEqual(getTypedAsteroidScore(2, 'crystal'), 150);
+});
+
+test('volatile large → 40', () => {
+    assert.strictEqual(getTypedAsteroidScore(0, 'volatile'), 40);
+});
+
+test('volatile medium → 100', () => {
+    assert.strictEqual(getTypedAsteroidScore(1, 'volatile'), 100);
+});
+
+test('volatile small → 200', () => {
+    assert.strictEqual(getTypedAsteroidScore(2, 'volatile'), 200);
+});
+
+test('iron large → 40', () => {
+    assert.strictEqual(getTypedAsteroidScore(0, 'iron'), 40);
+});
+
+test('iron medium → 100', () => {
+    assert.strictEqual(getTypedAsteroidScore(1, 'iron'), 100);
+});
+
+test('iron small → 200', () => {
+    assert.strictEqual(getTypedAsteroidScore(2, 'iron'), 200);
+});
+
+test('sizeIndex=-1 (out-of-bounds low) → undefined', () => {
+    assert.strictEqual(getTypedAsteroidScore(-1, 'normal'), undefined);
+});
+
+test('sizeIndex=3 (out-of-bounds high) → undefined', () => {
+    assert.strictEqual(getTypedAsteroidScore(3, 'normal'), undefined);
+});
+
+test("type=null (default branch) → normal large score 20", () => {
+    assert.strictEqual(getTypedAsteroidScore(0, null), 20);
+});
+
+test("type=undefined (default branch) → normal large score 20", () => {
+    assert.strictEqual(getTypedAsteroidScore(0, undefined), 20);
+});
+
+test("type='unknown' (default branch) → normal large score 20", () => {
+    assert.strictEqual(getTypedAsteroidScore(0, 'unknown'), 20);
 });
 
 // ===== Final Summary =====

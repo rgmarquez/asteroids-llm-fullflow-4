@@ -29,6 +29,22 @@ Then open [http://localhost:8100](http://localhost:8100) in your browser.
 - **UFOs**: Two types — large (inaccurate) and small (accurate/dangerous).
 - **Scoring**: Points are awarded for destroying asteroids and UFOs. Higher scores are rewarded for smaller targets.
 
+## Special Asteroid Types
+
+Starting from wave 3, asteroids may spawn as one of three special subtypes with unique behaviors and scoring multipliers.
+
+| Type              | Color     | Spawn Chance | Behavior                                                                                     | Score    |
+|-------------------|-----------|--------------|----------------------------------------------------------------------------------------------|----------|
+| **CrystalAsteroid** | Cyan `#00FFFF` | 10% per wave asteroid | 20% faster than normal; **guaranteed PowerUp drop** on destruction; crystal shatter VFX + sound. | 1.5× base |
+| **VolatileAsteroid** | Orange-red `#FF4400` | 10% per wave asteroid | Pulses in brightness; **AOE explosion (120 px radius)** on bullet hit; triggers chain reactions with nearby volatiles; destroys ship and UFO in radius; explosive VFX + sound. | 2× base |
+| **IronAsteroid** | Olive `#AAAA44` | 5% per wave asteroid | **3-hit health** — white flash + yellow sparks on non-lethal hits; 20% slower than normal; metallic clang sound on impact. | 2× base |
+
+### Notes
+- Special asteroids only begin spawning from wave 3 onward; waves 1–2 are standard.
+- A VolatileAsteroid explosion can chain-detonate adjacent VolatileAsteroids within range.
+- The VolatileAsteroid AOE affects both the player's ship and active UFOs.
+- CrystalAsteroid power-up drops are in addition to the normal 5% drop chance from medium/small asteroids.
+
 ## Particle Trails & Explosion Effects
 
 A pooled particle system (300-particle cap) adds visual feedback throughout gameplay:
@@ -71,6 +87,8 @@ Destroying a medium or small asteroid has a 5% chance to drop a power-up at the 
 ```bash
 node tests/game.test.js
 ```
+
+149 tests across all gameplay systems.
 
 ## File Structure
 
