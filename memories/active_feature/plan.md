@@ -1,9 +1,118 @@
-# Feature 007: Ship Reactive Glow and Aura — Implementation Plan
+# Feature 008 — Asteroid Fracture Lines and Stress Cracks
+## Implementation Plan
 
-## `asteroids.js`
+---
 
-### Constants
-- [x] Add `Feature 007` constants block after the Feature 006 block:
+### `asteroids.js` — Constants
+
+- [x] Add `// Feature 008 — Asteroid Fracture Lines` block comment after the Feature 007 constants.
+- [x] Add `FRACTURE_LINE_COUNTS = [3, 2, 1]` (indexed by sizeIndex: large=3, medium=2, small=1).
+- [x] Add `CRACK_ANIM_DURATION = 0.15` (seconds, total crack animation).
+- [x] Add `CRACK_FLASH_DURATION = 0.05` (seconds, fracture-line alpha flash-in phase).
+- [x] Add `CRACK_SPLIT_DISTANCE = 4` (px, total separation of visual halves).
+- [x] Add `DUST_PARTICLE_COUNT_MIN = 8`, `DUST_PARTICLE_COUNT_MAX = 15`.
+- [x] Add `DUST_SPEED_MIN = 5`, `DUST_SPEED_MAX = 20`.
+- [x] Add `DUST_COLOR = '#888888'`, `DUST_ALPHA = 0.3`.
+- [x] Add `DUST_LIFE_MIN = 0.8`, `DUST_LIFE_MAX = 1.5`.
+- [x] Add `CRACK_SOUND_DURATION = 0.04`, `CRACK_SOUND_FREQ = 1500`, `CRACK_SOUND_GAIN = 0.07`.
+- [x] Add `SPLIT_SOUND_DURATION = 0.08`, `SPLIT_SOUND_FREQ = 400`, `SPLIT_SOUND_GAIN = 0.06`.
+- [x] Add `IRON_FRACTURE_ALPHAS = [0.3, 0.6]` (indexed by hit-count-minus-1: hp=2->0.3, hp=1->0.6).
+
+---
+
+### `asteroids.js` — New Pure Functions (add before `makeAsteroid`)
+
+- [x] Add `getFractureLineCount(sizeIndex)`: returns `FRACTURE_LINE_COUNTS[sizeIndex]`.
+- [x] Add `interpolatePerimeterPoint(verts, edgeIndex, t)`: returns `{x, y}` linearly interpolated between `verts[edgeIndex]` and `verts[(edgeIndex+1) % verts.length]` at `t` in `[0,1]`. Returns `{x:0, y:0}` if `verts` is empty.
+- [x] Add `generateFractureLines(verts, count)`: returns `[]` when `count <= 0` or `verts.length === 0`. Otherwise loops `count` times; each iteration calls `interpolatePerimeterPoint` twice with independent random `(edgeIndex, t)` values and pushes `{p1, p2}`.
+- [x] Add `getIronFractureAlpha(hp)`: returns `0.3` when `hp === 2`, `0.6` when `hp === 1`, else `0`.
+
+---
+
+### `asteroids.js` — Modified `makeAsteroid()`
+
+- [x] Extract the `verts` assignment to a `const` before the `return` statement (currently inline in the return object literal).
+- [x] After `verts` is defined: `const fractureLines = generateFractureLines(verts, getFractureLineCount(sizeIndex));`
+- [x] Add `fractureLines` to the returned object.
+- [x] Add `cracking: false` to the returned object.
+- [x] Add `crackTimer: 0` to the returned object.
+
+---
+
+### `asteroids.js` — New Audio Functions (add near `playIronHit`)
+
+- [x] Add `playNoiseBandpass(duration, gainVal, bpFreq)`: same structure as `playNoiseBurst` but `filt.type = 'bandpass'` instead of `'lowpass'`.
+- [x] Add `playCrackSound()`: calls `playNoiseBandpass(CRACK_SOUND_DURATION, CRACK_SOUND_GAIN, CRACK_SOUND_FREQ)`.
+- [x] Add `playSplitSound()`: calls `playNoiseBandpass(SPLIT_SOUND_DURATION, SPLIT_SOUND_GAIN, SPLIT_SOUND_FREQ)`.
+
+---
+
+### `asteroids.js` — Modified `updateAsteroidsList()`
+
+- [x] Declare `const completedCracks = []` at top of function.
+- [x] Wrap existing physics block (`a.x +=`, wrap, `a.angle +=`, `a.flashTimer`) in `if (!a.cracking) { ... }`.
+- [x] In the `else` (cracking) branch: `a.crackTimer -= dt`; if `a.crackTimer <= 0` push `a` onto `completedCracks`.
+- [x] After the `for` loop, iterate `completedCracks`: for each `a`, call `asteroids = splitAsteroid(a, asteroids)`, `spawnDustCloud(a.x, a.y)`, `playSplitSound()`.
+
+---
+
+### `asteroids.js` — New `spawnDustCloud(x, y)` (add near `spawnAsteroidExplosion`)
+
+- [x] Compute `count = DUST_PARTICLE_COUNT_MIN + Math.floor(Math.random() * (DUST_PARTICLE_COUNT_MAX - DUST_PARTICLE_COUNT_MIN + 1))`.
+- [x] Push `count` particles to `particles[]` each with: random angle, speed in `[DUST_SPEED_MIN, DUST_SPEED_MAX]`, life/maxLife in `[DUST_LIFE_MIN, DUST_LIFE_MAX]`, `type: 'dust'`, `color: DUST_COLOR`, `baseAlpha: DUST_ALPHA`.
+
+---
+
+### `asteroids.js` — Modified `checkCollisions()`
+
+- [x] In the ship-bullets->asteroids loop, at top of collision-check body: add `if (a.cracking) continue;`.
+- [x] **Normal** lethal branch: replace `asteroids = splitAsteroid(a, asteroids)` with `a.cracking = true; a.crackTimer = CRACK_ANIM_DURATION; playCrackSound();`. Keep all other calls unchanged (score, `spawnAsteroidExplosion`, `spawnAsteroidTrail`, `spawnKillFlashVFX`, `playAsteroidExplosion`, `triggerShake`).
+- [x] **Crystal** lethal branch: same substitution.
+- [x] **Iron lethal** (`hp === 1`) branch: same substitution.
+- [x] Volatile and UFO branches: no change.
+
+---
+
+### `asteroids.js` — New `drawFractureLines(a, alpha)` (add above `drawAsteroid`)
+
+- [x] Must be called inside `ctx.save()/translate(a.x,a.y)/rotate(a.angle)` block (asteroid-local space).
+- [x] Guard: return early if `!a.fractureLines || a.fractureLines.length === 0 || alpha <= 0`.
+- [x] Set `ctx.strokeStyle = '#FFFFFF'`, `ctx.lineWidth = 1`, `ctx.globalAlpha = alpha`.
+- [x] For each `line` in `a.fractureLines`: `beginPath -> moveTo(line.p1.x, line.p1.y) -> lineTo(line.p2.x, line.p2.y) -> stroke()`.
+- [x] Reset `ctx.globalAlpha = 1`.
+
+---
+
+### `asteroids.js` — New `drawCrackingAsteroid(a)` (add above `drawAsteroid`)
+
+- [x] Called from inside `drawAsteroid`'s translated/rotated context.
+- [x] Compute `progress = 1.0 - (a.crackTimer / CRACK_ANIM_DURATION)`.
+- [x] Compute `flashRatio = CRACK_FLASH_DURATION / CRACK_ANIM_DURATION`.
+- [x] Compute `fracAlpha`: `progress < flashRatio ? progress / flashRatio : 1.0`.
+- [x] Compute `splitOffset`: `progress > flashRatio ? (CRACK_SPLIT_DISTANCE / 2) * ((progress - flashRatio) / (1.0 - flashRatio)) : 0`.
+- [x] Get normal of `a.fractureLines[0]`: `dx = p2.x-p1.x`, `dy = p2.y-p1.y`, `len = Math.hypot(dx,dy)||1`, `nx = -dy/len`, `ny = dx/len`.
+- [x] Determine `ctx.strokeStyle` by `a.type` (crystal->`'#00FFFF'`, iron->`'#AAAA44'`, volatile->`'#FF4400'`, normal/default->`'#fff'`).
+- [x] Draw asteroid polygon outline twice: `ctx.save(); ctx.translate(+nx*splitOffset, +ny*splitOffset); (polygon path + stroke); ctx.restore()` and same for `-offset`.
+- [x] Call `drawFractureLines(a, fracAlpha)` after both polygon draws.
+
+---
+
+### `asteroids.js` — Modified `drawAsteroid(a)`
+
+- [x] After `ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.angle);` add: `if (a.cracking) { drawCrackingAsteroid(a); ctx.restore(); return; }`.
+- [x] In the **iron** rendering branch: after the existing `ctx.stroke()`, add `if (a.hp < IRON_HP) { drawFractureLines(a, getIronFractureAlpha(a.hp)); }`.
+
+---
+
+### `asteroids.js` — Modified `drawParticles()`
+
+- [x] Add `else if (p.type === 'dust')` case: `ctx.globalAlpha = p.baseAlpha * (p.life / p.maxLife); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, 0.5, 0, Math.PI * 2); ctx.fill();`.
+
+---
+
+### `asteroids.js` — Modified `module.exports`
+
+- [x] Add `generateFractureLines`, `getFractureLineCount`, `getIronFractureAlpha` to the exports object.
   - `AURA_IDLE_RADIUS = 20`, `AURA_ACTIVE_RADIUS = 35`
   - `AURA_IDLE_ALPHA = 0.04`, `AURA_ACTIVE_ALPHA = 0.12`
   - `AURA_THRUST_COLOR = '#00CCFF'`, `AURA_FIRE_COLOR = '#FF8800'`

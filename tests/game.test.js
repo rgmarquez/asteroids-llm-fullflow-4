@@ -32,6 +32,9 @@ const {
     getNextComboBonus,
     updateShipActivity,
     addFireActivity,
+    generateFractureLines,
+    getFractureLineCount,
+    getIronFractureAlpha,
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -1103,6 +1106,219 @@ test('activity=-0.5 (OOB low): result >= 0.0', () => {
 
 test('activity=2.0 (OOB high): result === 1.0', () => {
     assert.strictEqual(addFireActivity(2.0), 1.0);
+});
+
+// --- 30. getFractureLineCount ---
+console.log('\n--- 30. getFractureLineCount ---');
+
+test('large (sizeIndex=0) returns 3', () => {
+    assert.strictEqual(getFractureLineCount(0), 3);
+});
+
+test('medium (sizeIndex=1) returns 2', () => {
+    assert.strictEqual(getFractureLineCount(1), 2);
+});
+
+test('small (sizeIndex=2) returns 1', () => {
+    assert.strictEqual(getFractureLineCount(2), 1);
+});
+
+test('out-of-bounds low returns undefined', () => {
+    assert.strictEqual(getFractureLineCount(-1), undefined);
+});
+
+test('out-of-bounds high returns undefined', () => {
+    assert.strictEqual(getFractureLineCount(3), undefined);
+});
+
+test('null coerces to array[0]=3 OR undefined', () => {
+    const result = getFractureLineCount(null);
+    assert.ok(Number.isFinite(result) || result === undefined, `got ${result}`);
+});
+
+// --- 31. generateFractureLines ---
+console.log('\n--- 31. generateFractureLines ---');
+
+function makeSquareVerts(r) {
+    return [
+        { x:  r, y:  0 },
+        { x:  0, y:  r },
+        { x: -r, y:  0 },
+        { x:  0, y: -r }
+    ];
+}
+const SQ = makeSquareVerts(50);
+
+// Length tests
+test('count=0, verts=SQ → returns array of length 0 (empty)', () => {
+    assert.strictEqual(generateFractureLines(SQ, 0).length, 0);
+});
+
+test('count=1, verts=SQ → returns array of length 1', () => {
+    assert.strictEqual(generateFractureLines(SQ, 1).length, 1);
+});
+
+test('count=2, verts=SQ → returns array of length 2', () => {
+    assert.strictEqual(generateFractureLines(SQ, 2).length, 2);
+});
+
+test('count=3, verts=SQ → returns array of length 3', () => {
+    assert.strictEqual(generateFractureLines(SQ, 3).length, 3);
+});
+
+// Structure tests
+test('element 0 has property p1', () => {
+    const line = generateFractureLines(SQ, 1)[0];
+    assert.ok('p1' in line);
+});
+
+test('element 0 has property p2', () => {
+    const line = generateFractureLines(SQ, 1)[0];
+    assert.ok('p2' in line);
+});
+
+test('p1 has numeric x', () => {
+    const line = generateFractureLines(SQ, 1)[0];
+    assert.ok(Number.isFinite(line.p1.x));
+});
+
+test('p1 has numeric y', () => {
+    const line = generateFractureLines(SQ, 1)[0];
+    assert.ok(Number.isFinite(line.p1.y));
+});
+
+test('p2 has numeric x', () => {
+    const line = generateFractureLines(SQ, 1)[0];
+    assert.ok(Number.isFinite(line.p2.x));
+});
+
+test('p2 has numeric y', () => {
+    const line = generateFractureLines(SQ, 1)[0];
+    assert.ok(Number.isFinite(line.p2.y));
+});
+
+// Bounds test
+test('coords within [-50, 50] for count=3, SQ(r=50), 30 iterations', () => {
+    for (let iter = 0; iter < 30; iter++) {
+        const lines = generateFractureLines(SQ, 3);
+        for (const line of lines) {
+            assert.ok(line.p1.x >= -50 && line.p1.x <= 50, `iter=${iter} p1.x=${line.p1.x}`);
+            assert.ok(line.p1.y >= -50 && line.p1.y <= 50, `iter=${iter} p1.y=${line.p1.y}`);
+            assert.ok(line.p2.x >= -50 && line.p2.x <= 50, `iter=${iter} p2.x=${line.p2.x}`);
+            assert.ok(line.p2.y >= -50 && line.p2.y <= 50, `iter=${iter} p2.y=${line.p2.y}`);
+        }
+    }
+});
+
+// Edge cases
+test('count=0, verts=[] → []', () => {
+    assert.strictEqual(generateFractureLines([], 0).length, 0);
+});
+
+test('count=2, verts=[] → [] (empty verts guard)', () => {
+    assert.strictEqual(generateFractureLines([], 2).length, 0);
+});
+
+test('count=-1, verts=SQ → [] (negative count treated as 0)', () => {
+    assert.strictEqual(generateFractureLines(SQ, -1).length, 0);
+});
+
+test('count=1, single-vertex polygon: must NOT throw; returns length 1 with finite coords', () => {
+    let result;
+    assert.doesNotThrow(() => { result = generateFractureLines([{ x: 10, y: 20 }], 1); });
+    assert.strictEqual(result.length, 1);
+    assert.ok(Number.isFinite(result[0].p1.x), 'p1.x should be finite');
+    assert.ok(Number.isFinite(result[0].p1.y), 'p1.y should be finite');
+    assert.ok(Number.isFinite(result[0].p2.x), 'p2.x should be finite');
+    assert.ok(Number.isFinite(result[0].p2.y), 'p2.y should be finite');
+});
+
+test('count=1, verts=null → must NOT throw; returns []', () => {
+    let result;
+    assert.doesNotThrow(() => { result = generateFractureLines(null, 1); });
+    assert.strictEqual(result.length, 0);
+});
+
+// --- 32. getIronFractureAlpha ---
+console.log('\n--- 32. getIronFractureAlpha ---');
+
+test('full health (IRON_HP=3, no hits) → 0', () => {
+    assert.strictEqual(getIronFractureAlpha(3), 0);
+});
+
+test('one hit taken (hp=2) → 0.3 exactly', () => {
+    assert.strictEqual(getIronFractureAlpha(2), 0.3);
+});
+
+test('two hits taken (hp=1) → 0.6 exactly', () => {
+    assert.strictEqual(getIronFractureAlpha(1), 0.6);
+});
+
+test('destroyed/zero (edge) → 0', () => {
+    assert.strictEqual(getIronFractureAlpha(0), 0);
+});
+
+test('negative (invalid) → 0', () => {
+    assert.strictEqual(getIronFractureAlpha(-1), 0);
+});
+
+test('above max (hp=4) → 0', () => {
+    assert.strictEqual(getIronFractureAlpha(4), 0);
+});
+
+test('null → 0', () => {
+    assert.strictEqual(getIronFractureAlpha(null), 0);
+});
+
+test('undefined → 0', () => {
+    assert.strictEqual(getIronFractureAlpha(undefined), 0);
+});
+
+test('for all integer inputs 0..3: result is in [0.0, 1.0]', () => {
+    for (let hp = 0; hp <= 3; hp++) {
+        const r = getIronFractureAlpha(hp);
+        assert.ok(r >= 0 && r <= 1, `hp=${hp} result=${r} out of range`);
+    }
+});
+
+// --- 33. generateFractureLines integration with getFractureLineCount ---
+console.log('\n--- 33. generateFractureLines integration with getFractureLineCount ---');
+
+function makeRegularNGon(n, r) {
+    const verts = [];
+    for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        verts.push({ x: Math.cos(a) * r, y: Math.sin(a) * r });
+    }
+    return verts;
+}
+const verts12 = makeRegularNGon(12, 80);
+
+test('sizeIndex=0: generateFractureLines returns exactly 3 lines', () => {
+    const result = generateFractureLines(verts12, getFractureLineCount(0));
+    assert.strictEqual(result.length, 3);
+});
+
+test('sizeIndex=1: generateFractureLines returns exactly 2 lines', () => {
+    const result = generateFractureLines(verts12, getFractureLineCount(1));
+    assert.strictEqual(result.length, 2);
+});
+
+test('sizeIndex=2: generateFractureLines returns exactly 1 line', () => {
+    const result = generateFractureLines(verts12, getFractureLineCount(2));
+    assert.strictEqual(result.length, 1);
+});
+
+test('all coords are finite numbers', () => {
+    for (let si = 0; si < 3; si++) {
+        const lines = generateFractureLines(verts12, getFractureLineCount(si));
+        for (const line of lines) {
+            assert.ok(Number.isFinite(line.p1.x), `si=${si} p1.x not finite`);
+            assert.ok(Number.isFinite(line.p1.y), `si=${si} p1.y not finite`);
+            assert.ok(Number.isFinite(line.p2.x), `si=${si} p2.x not finite`);
+            assert.ok(Number.isFinite(line.p2.y), `si=${si} p2.y not finite`);
+        }
+    }
 });
 
 // ===== Final Summary =====

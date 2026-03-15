@@ -126,6 +126,27 @@ const FIRE_CLICK_FREQ       = 2000;
 const FIRE_CLICK_DURATION   = 0.01;
 const FIRE_CLICK_GAIN       = 0.04;
 
+// Feature 008 — Asteroid Fracture Lines
+const FRACTURE_LINE_COUNTS      = [3, 2, 1];
+const CRACK_ANIM_DURATION       = 0.15;
+const CRACK_FLASH_DURATION      = 0.05;
+const CRACK_SPLIT_DISTANCE      = 4;
+const DUST_PARTICLE_COUNT_MIN   = 8;
+const DUST_PARTICLE_COUNT_MAX   = 15;
+const DUST_SPEED_MIN            = 5;
+const DUST_SPEED_MAX            = 20;
+const DUST_COLOR                = '#888888';
+const DUST_ALPHA                = 0.3;
+const DUST_LIFE_MIN             = 0.8;
+const DUST_LIFE_MAX             = 1.5;
+const CRACK_SOUND_DURATION      = 0.04;
+const CRACK_SOUND_FREQ          = 1500;
+const CRACK_SOUND_GAIN          = 0.07;
+const SPLIT_SOUND_DURATION      = 0.08;
+const SPLIT_SOUND_FREQ          = 400;
+const SPLIT_SOUND_GAIN          = 0.06;
+const IRON_FRACTURE_ALPHAS      = [0.3, 0.6];
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -349,6 +370,36 @@ function playIronHit() {
     playTone(800, 'square', 0.05, 0.35);
 }
 
+function playNoiseBandpass(duration, gainVal, bpFreq) {
+    if (!audioCtx) return;
+    try {
+        const bufSize = Math.floor(audioCtx.sampleRate * duration);
+        const buf     = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+        const data    = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+        const src  = audioCtx.createBufferSource();
+        src.buffer = buf;
+        const gain = audioCtx.createGain();
+        gain.gain.value = gainVal || 0.25;
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+        const filt = audioCtx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.value = bpFreq;
+        src.connect(filt);
+        filt.connect(gain);
+        gain.connect(audioCtx.destination);
+        src.start();
+    } catch (_) {}
+}
+
+function playCrackSound() {
+    playNoiseBandpass(CRACK_SOUND_DURATION, CRACK_SOUND_GAIN, CRACK_SOUND_FREQ);
+}
+
+function playSplitSound() {
+    playNoiseBandpass(SPLIT_SOUND_DURATION, SPLIT_SOUND_GAIN, SPLIT_SOUND_FREQ);
+}
+
 function playKillFlashPing() {
     playTone(
         KILL_FLASH_PING_FREQ_MIN + Math.random() * (KILL_FLASH_PING_FREQ_MAX - KILL_FLASH_PING_FREQ_MIN),
@@ -461,6 +512,63 @@ function generateCrystalVerts(radius) {
 }
 
 /**
+ * Returns the number of fracture lines for an asteroid at the given sizeIndex.
+ * @param {number} sizeIndex  0=large, 1=medium, 2=small
+ * @returns {number}
+ */
+function getFractureLineCount(sizeIndex) {
+    return FRACTURE_LINE_COUNTS[sizeIndex];
+}
+
+/**
+ * Linearly interpolate a point on the asteroid polygon perimeter.
+ * @param {object[]} verts  polygon vertices
+ * @param {number} edgeIndex  edge start index
+ * @param {number} t  interpolation factor [0,1]
+ * @returns {{x:number, y:number}}
+ */
+function interpolatePerimeterPoint(verts, edgeIndex, t) {
+    if (!verts || verts.length === 0) return { x: 0, y: 0 };
+    const a = verts[edgeIndex % verts.length];
+    const b = verts[(edgeIndex + 1) % verts.length];
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+/**
+ * Generate `count` fracture lines as chords across an asteroid polygon.
+ * @param {object[]} verts  polygon vertices (may be null/empty — returns [])
+ * @param {number} count    number of lines; <= 0 or negative returns []
+ * @returns {{p1:{x,y}, p2:{x,y}}[]}
+ */
+function generateFractureLines(verts, count) {
+    if (!verts || verts.length === 0 || count <= 0) return [];
+    const lines = [];
+    for (let i = 0; i < count; i++) {
+        const e1 = Math.floor(Math.random() * verts.length);
+        const t1 = Math.random();
+        const e2 = Math.floor(Math.random() * verts.length);
+        const t2 = Math.random();
+        lines.push({
+            p1: interpolatePerimeterPoint(verts, e1, t1),
+            p2: interpolatePerimeterPoint(verts, e2, t2)
+        });
+    }
+    return lines;
+}
+
+/**
+ * Returns the fracture-line alpha for an iron asteroid based on current HP.
+ * hp=2 (one hit taken) → 0.3; hp=1 (two hits taken) → 0.6; else → 0.
+ * @param {number} hp
+ * @returns {number}
+ */
+function getIronFractureAlpha(hp) {
+    if (hp === 2) return 0.3;
+    if (hp === 1) return 0.6;
+    return 0;
+}
+
+/**
  * Construct a new asteroid object. vx/vy are optional; random velocity used if omitted.
  * @param {string} [type='normal'] - 'normal' | 'crystal' | 'volatile' | 'iron'
  */
@@ -477,17 +585,22 @@ function makeAsteroid(x, y, sizeIndex, vx, vy, type = 'normal') {
         avx = Math.cos(a) * speed;
         avy = Math.sin(a) * speed;
     }
+    const verts = type === 'crystal' ? generateCrystalVerts(radius) : generateAsteroidVerts(radius);
+    const fractureLines = generateFractureLines(verts, getFractureLineCount(sizeIndex));
     return {
         x, y,
         vx: avx, vy: avy,
         sizeIndex,
         radius,
         type,
-        verts: type === 'crystal' ? generateCrystalVerts(radius) : generateAsteroidVerts(radius),
+        verts,
         angle: 0,
         rotSpeed: (Math.random() - 0.5) * 2,
         hp: type === 'iron' ? IRON_HP : 1,
-        flashTimer: 0
+        flashTimer: 0,
+        fractureLines,
+        cracking: false,
+        crackTimer: 0
     };
 }
 
@@ -839,6 +952,25 @@ function spawnAsteroidExplosion(x, y) {
             vy: Math.sin(a) * sp,
             life: PARTICLE_LIFE, maxLife: PARTICLE_LIFE,
             type: 'spark'
+        });
+    }
+}
+
+function spawnDustCloud(x, y) {
+    const count = DUST_PARTICLE_COUNT_MIN +
+                  Math.floor(Math.random() * (DUST_PARTICLE_COUNT_MAX - DUST_PARTICLE_COUNT_MIN + 1));
+    for (let i = 0; i < count; i++) {
+        const a  = Math.random() * Math.PI * 2;
+        const sp = DUST_SPEED_MIN + Math.random() * (DUST_SPEED_MAX - DUST_SPEED_MIN);
+        const life = DUST_LIFE_MIN + Math.random() * (DUST_LIFE_MAX - DUST_LIFE_MIN);
+        particles.push({
+            x, y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life, maxLife: life,
+            type: 'dust',
+            color: DUST_COLOR,
+            baseAlpha: DUST_ALPHA
         });
     }
 }
@@ -1319,13 +1451,24 @@ function updateShip(dt) {
 }
 
 function updateAsteroidsList(dt) {
+    const completedCracks = [];
     for (const a of asteroids) {
-        a.x += a.vx * dt;
-        a.y += a.vy * dt;
-        const w = wrapPosition(a.x, a.y, WIDTH, HEIGHT);
-        a.x = w.x; a.y = w.y;
-        a.angle += a.rotSpeed * dt;
-        a.flashTimer = Math.max(0, (a.flashTimer || 0) - dt);
+        if (!a.cracking) {
+            a.x += a.vx * dt;
+            a.y += a.vy * dt;
+            const w = wrapPosition(a.x, a.y, WIDTH, HEIGHT);
+            a.x = w.x; a.y = w.y;
+            a.angle += a.rotSpeed * dt;
+            a.flashTimer = Math.max(0, (a.flashTimer || 0) - dt);
+        } else {
+            a.crackTimer -= dt;
+            if (a.crackTimer <= 0) completedCracks.push(a);
+        }
+    }
+    for (const a of completedCracks) {
+        asteroids = splitAsteroid(a, asteroids);
+        spawnDustCloud(a.x, a.y);
+        playSplitSound();
     }
 }
 
@@ -1514,6 +1657,7 @@ function checkCollisions() {
         let hit = false;
         for (let ai = asteroids.length - 1; ai >= 0; ai--) {
             const a = asteroids[ai];
+            if (a.cracking) continue;
             if (!circleCollide(b.x, b.y, 2, a.x, a.y, a.radius * 0.85)) continue;
 
             const aType = a.type || 'normal';
@@ -1545,7 +1689,7 @@ function checkCollisions() {
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playAsteroidExplosion();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
-                asteroids = splitAsteroid(a, asteroids);
+                a.cracking = true; a.crackTimer = CRACK_ANIM_DURATION; playCrackSound();
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -1556,7 +1700,7 @@ function checkCollisions() {
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playCrystalShatter();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
-                asteroids = splitAsteroid(a, asteroids);
+                a.cracking = true; a.crackTimer = CRACK_ANIM_DURATION; playCrackSound();
                 // Guaranteed power-up drop
                 const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
                 powerups.push(makePowerUp(a.x, a.y, types[Math.floor(Math.random() * 4)]));
@@ -1571,7 +1715,7 @@ function checkCollisions() {
                 spawnKillFlashVFX(a.x, a.y, a.sizeIndex, a.verts, a.angle);
                 playAsteroidExplosion();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
-                asteroids = splitAsteroid(a, asteroids);
+                a.cracking = true; a.crackTimer = CRACK_ANIM_DURATION; playCrackSound();
                 if (shouldSpawnPowerUp(a.sizeIndex, Math.random())) {
                     const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
                     powerups.push(makePowerUp(a.x, a.y, types[Math.floor(Math.random() * 4)]));
@@ -1918,10 +2062,73 @@ function drawShip(s) {
     ctx.restore();
 }
 
+function drawFractureLines(a, alpha) {
+    if (!a.fractureLines || a.fractureLines.length === 0 || alpha <= 0) return;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = alpha;
+    for (const line of a.fractureLines) {
+        ctx.beginPath();
+        ctx.moveTo(line.p1.x, line.p1.y);
+        ctx.lineTo(line.p2.x, line.p2.y);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+}
+
+function drawCrackingAsteroid(a) {
+    const progress    = 1.0 - (a.crackTimer / CRACK_ANIM_DURATION);
+    const flashRatio  = CRACK_FLASH_DURATION / CRACK_ANIM_DURATION;
+    const fracAlpha   = progress < flashRatio ? progress / flashRatio : 1.0;
+    const splitOffset = progress > flashRatio
+        ? (CRACK_SPLIT_DISTANCE / 2) * ((progress - flashRatio) / (1.0 - flashRatio))
+        : 0;
+
+    // Normal vector of first fracture line for the split direction
+    const line0 = (a.fractureLines && a.fractureLines.length > 0)
+        ? a.fractureLines[0]
+        : { p1: { x: 0, y: 0 }, p2: { x: 1, y: 0 } };
+    const dx  = line0.p2.x - line0.p1.x;
+    const dy  = line0.p2.y - line0.p1.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx  = -dy / len;
+    const ny  =  dx / len;
+
+    const aType = a.type || 'normal';
+    let strokeColor;
+    if      (aType === 'crystal')  strokeColor = '#00FFFF';
+    else if (aType === 'iron')     strokeColor = '#AAAA44';
+    else if (aType === 'volatile') strokeColor = '#FF4400';
+    else                           strokeColor = '#fff';
+
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth   = 2;
+
+    // Draw two offset copies of the polygon outline
+    for (const sign of [1, -1]) {
+        ctx.save();
+        ctx.translate(nx * splitOffset * sign, ny * splitOffset * sign);
+        ctx.beginPath();
+        ctx.moveTo(a.verts[0].x, a.verts[0].y);
+        for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    drawFractureLines(a, fracAlpha);
+}
+
 function drawAsteroid(a) {
     ctx.save();
     ctx.translate(a.x, a.y);
     ctx.rotate(a.angle);
+
+    if (a.cracking) {
+        drawCrackingAsteroid(a);
+        ctx.restore();
+        return;
+    }
 
     const aType = a.type || 'normal';
 
@@ -1964,6 +2171,8 @@ function drawAsteroid(a) {
         for (let i = 1; i < a.verts.length; i++) ctx.lineTo(a.verts[i].x, a.verts[i].y);
         ctx.closePath();
         ctx.stroke();
+        // Feature 008: iron fracture lines visible as damage accumulates
+        drawFractureLines(a, getIronFractureAlpha(a.hp));
     } else {
         // normal
         ctx.strokeStyle = '#fff';
@@ -2008,6 +2217,10 @@ function drawParticles() {
             ctx.moveTo(p.x + p.x1, p.y + p.y1);
             ctx.lineTo(p.x + p.x2, p.y + p.y2);
             ctx.stroke();
+        } else if (p.type === 'dust') {
+            ctx.globalAlpha = alpha * (p.baseAlpha || DUST_ALPHA);
+            ctx.fillStyle = p.color || DUST_COLOR;
+            ctx.fillRect(p.x - 1, p.y - 1, 2, 2);
         } else {
             ctx.fillStyle = p.color || '#fff';
             ctx.fillRect(p.x - 1, p.y - 1, 2, 2);
@@ -2280,6 +2493,9 @@ if (typeof module !== 'undefined') {
         getKillFlashBonusRadius,
         getNextComboBonus,
         updateShipActivity,
-        addFireActivity
+        addFireActivity,
+        generateFractureLines,
+        getFractureLineCount,
+        getIronFractureAlpha
     };
 }

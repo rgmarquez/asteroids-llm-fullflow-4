@@ -37,13 +37,14 @@ Starting from wave 3, asteroids may spawn as one of three special subtypes with 
 |-------------------|-----------|--------------|----------------------------------------------------------------------------------------------|----------|
 | **CrystalAsteroid** | Cyan `#00FFFF` | 10% per wave asteroid | 20% faster than normal; **guaranteed PowerUp drop** on destruction; crystal shatter VFX + sound. | 1.5× base |
 | **VolatileAsteroid** | Orange-red `#FF4400` | 10% per wave asteroid | Pulses in brightness; **AOE explosion (120 px radius)** on bullet hit; triggers chain reactions with nearby volatiles; destroys ship and UFO in radius; explosive VFX + sound. | 2× base |
-| **IronAsteroid** | Olive `#AAAA44` | 5% per wave asteroid | **3-hit health** — white flash + yellow sparks on non-lethal hits; 20% slower than normal; metallic clang sound on impact. | 2× base |
+| **IronAsteroid** | Olive `#AAAA44` | 5% per wave asteroid | **3-hit health** — white flash + yellow sparks on non-lethal hits; 20% slower than normal; metallic clang sound on impact. **Progressive fracture reveal**: fracture lines appear dim at hp=2, brighter at hp=1, and fully lit on lethal hit. | 2× base |
 
 ### Notes
 - Special asteroids only begin spawning from wave 3 onward; waves 1–2 are standard.
 - A VolatileAsteroid explosion can chain-detonate adjacent VolatileAsteroids within range.
 - The VolatileAsteroid AOE affects both the player's ship and active UFOs.
 - CrystalAsteroid power-up drops are in addition to the normal 5% drop chance from medium/small asteroids.
+- IronAsteroid fracture lines intensify with each hit, providing a clear visual health indicator without a numeric HUD.
 
 ## Particle Trails & Explosion Effects
 
@@ -52,10 +53,54 @@ A pooled particle system (300-particle cap) adds visual feedback throughout game
 - **Ship Thrust Trail**: 3 orange/yellow particles emitted per frame while thrusting.
 - **Bullet Trails**: 1 white particle emitted every 2 frames along each bullet's path.
 - **Asteroid Destruction Burst**: Grey-white particles on split/destroy — 10 (small), 20 (medium), 30 (large).
+- **Dust Cloud**: 8–15 dim grey particles linger at every asteroid destruction site, fading out over ~0.5 s.
 - **UFO Destruction Burst**: 25 green particles on UFO kill.
 - **Explosion Ring**: An expanding circle overlay fires on large asteroid and UFO destruction events.
 
 All effects are purely visual and have no impact on collision detection, scoring, or audio.
+
+## Asteroid Fracture System
+
+Every asteroid is assigned fracture lines at spawn. When struck lethally, a 0.15 s crack animation plays before the asteroid splits.
+
+### Fracture Lines
+
+| Asteroid Size | Fracture Line Count |
+|---------------|---------------------|
+| Small         | 1                   |
+| Medium        | 2                   |
+| Large         | 3                   |
+
+- Lines are generated procedurally at creation and remain consistent throughout the asteroid's lifetime.
+- During normal flight the lines are rendered at low opacity in the asteroid's base color.
+
+### Crack Animation (0.15 s)
+
+On a lethal hit:
+1. Fracture lines flash white.
+2. The two polygon halves translate **4 px apart** along the fracture axis.
+3. The asteroid becomes **non-interactive** for the duration — bullets pass through it.
+4. After 0.15 s the asteroid splits as normal.
+
+### IronAsteroid Progressive Fracture
+
+IronAsteroids reveal their fracture lines progressively as they take damage:
+
+| HP State | Fracture Line Appearance |
+|----------|--------------------------|
+| hp = 3 (full) | Hidden                |
+| hp = 2       | Dim (low opacity)     |
+| hp = 1       | Bright (high opacity) |
+| Lethal hit   | Full white flash      |
+
+### Fracture Audio
+
+| Event            | Sound                                               |
+|------------------|-----------------------------------------------------|
+| Crack animation  | Bandpass-filtered snap at **1500 Hz** (0.15 s)      |
+| Asteroid split   | Low-frequency crunch at **400 Hz** (0.2 s)          |
+
+---
 
 ## Kill Flash & Combo VFX
 
@@ -160,7 +205,7 @@ Destroying a medium or small asteroid has a 5% chance to drop a power-up at the 
 node tests/game.test.js
 ```
 
-181 tests across all gameplay systems.
+241 tests across all gameplay systems.
 
 ## File Structure
 
