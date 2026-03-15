@@ -1,108 +1,73 @@
-# Feature 008 — Test Specification
+# Feature 009 — Test Specification
 
-All tests go in `tests/game.test.js`.
+## Hard Constraints
 
-**New imports** required at the top of the destructure:
-```js
-generateFractureLines,
-getFractureLineCount,
-getIronFractureAlpha,
-```
+### Exported Functions Under Test
 
-**Rules:**
-- Do NOT mock `Math.random`.
-- Do NOT mock canvas or AudioContext.
-- All tested functions are pure (no module-level side effects).
-- Continue the section-numbering convention: `--- 30. getFractureLineCount ---`, `--- 31. generateFractureLines ---`, `--- 32. getIronFractureAlpha ---`.
+1. `getBulletTrailColor(isUFO, t)` — add to `module.exports`
+2. `checkGraze(shipX, shipY, shipR, ax, ay, ar)` — add to `module.exports`
+
+All other new functions (`spawnImpactSparks`, `spawnGrazeGlow`, `updateImpactSparks`,
+`updateGrazeGlows`, `checkShipGraze`, `makeBulletTrailSegs`, draw functions, audio functions)
+are impure or UI-only and are NOT exported or tested directly.
 
 ---
 
-## Section 30 — `getFractureLineCount(sizeIndex)`
+### Section 34: `getBulletTrailColor` — Exact Expected Values
 
-| Test name | Input | Expected output |
-|-----------|-------|-----------------|
-| large (sizeIndex=0) returns 3 | `0` | `3` |
-| medium (sizeIndex=1) returns 2 | `1` | `2` |
-| small (sizeIndex=2) returns 1 | `2` | `1` |
-| out-of-bounds low returns undefined | `-1` | `undefined` |
-| out-of-bounds high returns undefined | `3` | `undefined` |
-| null coerces to array[0]=3 OR undefined | `null` | do not assert specific value — assert `Number.isFinite(result) || result === undefined` |
+`toString(16)` produces lowercase hex digits; all expected strings are lowercase.
 
----
+| Call | Expected |
+|------|----------|
+| `getBulletTrailColor(false, 0)` | `'#ffffff'` |
+| `getBulletTrailColor(false, 1)` | `'#00ccff'` |
+| `getBulletTrailColor(true, 0)` | `'#ffffff'` |
+| `getBulletTrailColor(true, 1)` | `'#ff4444'` |
+| `getBulletTrailColor(false, 0.5)` | `'#80e6ff'` |
+| `getBulletTrailColor(true, 0.5)` | `'#ffa2a2'` |
 
-## Section 31 — `generateFractureLines(verts, count)`
+**Mid-point derivation (t=0.5):**
+- isUFO=false, target `#00CCFF` (tr=0, tg=204, tb=255):
+  - r = Math.round(255 + (0-255)*0.5) = Math.round(127.5) = 128 = 0x80
+  - g = Math.round(255 + (204-255)*0.5) = Math.round(229.5) = 230 = 0xe6
+  - b = Math.round(255 + (255-255)*0.5) = 255 = 0xff
+  - Result: `#80e6ff`
+- isUFO=true, target `#FF4444` (tr=255, tg=68, tb=68):
+  - r = Math.round(255 + (255-255)*0.5) = 255 = 0xff
+  - g = Math.round(255 + (68-255)*0.5) = Math.round(161.5) = 162 = 0xa2
+  - b = same as g = 162 = 0xa2
+  - Result: `#ffa2a2`
 
-Use this helper (define once at the top of section):
-```js
-function makeSquareVerts(r) {
-    return [
-        { x:  r, y:  0 },
-        { x:  0, y:  r },
-        { x: -r, y:  0 },
-        { x:  0, y: -r }
-    ];
-}
-const SQ = makeSquareVerts(50);
-```
-
-### Length tests
-- `count=0, verts=SQ` → returns array of length 0 (empty).
-- `count=1, verts=SQ` → returns array of length 1.
-- `count=2, verts=SQ` → returns array of length 2.
-- `count=3, verts=SQ` → returns array of length 3.
-
-### Structure tests (run single call, check element 0)
-- Each element has property `p1`.
-- Each element has property `p2`.
-- `p1` has numeric `x` (use `Number.isFinite`).
-- `p1` has numeric `y` (use `Number.isFinite`).
-- `p2` has numeric `x` (use `Number.isFinite`).
-- `p2` has numeric `y` (use `Number.isFinite`).
-
-### Bounds test (run 30 iterations to cover randomness)
-- For `count=3, verts=SQ` (r=50): in each of 30 iterations, every coord (`p1.x`, `p1.y`, `p2.x`, `p2.y`) of every line must be within `[-50, 50]`. Perimeter interpolation cannot exceed vertex extremes.
-
-### Edge cases
-- `count=0, verts=[]` → `[]`.
-- `count=2, verts=[]` → `[]` (empty verts guard).
-- `count=-1, verts=SQ` → `[]` (negative count treated as 0).
-- `count=1, verts=[{x:10, y:20}]` (single-vertex polygon) → must NOT throw; returns array of length 1 with all finite coords.
-- `count=1, verts=null` → must NOT throw; returns `[]` or handles gracefully.
+**Format invariant:** `result.length === 7 && result[0] === '#'` for all finite inputs.
 
 ---
 
-## Section 32 — `getIronFractureAlpha(hp)`
+### Section 35: `checkGraze` — All Test Cases
 
-| Test name | Input `hp` | Expected |
-|-----------|------------|----------|
-| full health (IRON_HP=3, no hits) | `3` | `0` |
-| one hit taken (hp=2) | `2` | `0.3` exactly |
-| two hits taken (hp=1) | `1` | `0.6` exactly |
-| destroyed/zero (edge) | `0` | `0` |
-| negative (invalid) | `-1` | `0` |
-| above max (hp=4) | `4` | `0` |
-| null | `null` | `0` |
-| undefined | `undefined` | `0` |
+Constants used: `GRAZE_CHECK_MULT = 1.5` (from module). All cases use `shipR=10`.
 
-### Range test
-- For all integer inputs `0..3`: result is in `[0.0, 1.0]`. Assert `r >= 0 && r <= 1`.
+Logic: `dist2 < (GRAZE_CHECK_MULT * ar)^2 && dist2 >= (shipR + ar)^2`
 
----
+| Description | Call | grazeR | collR | dist | Expected |
+|---|---|---|---|---|---|
+| Too far | `checkGraze(0,0,10, 100,0,50)` | 75 | 60 | 100 | `false` |
+| In graze zone | `checkGraze(0,0,10, 70,0,50)` | 75 | 60 | 70 | `true` |
+| Exact collision boundary | `checkGraze(0,0,10, 60,0,50)` | 75 | 60 | 60 | `true` |
+| Inside collision | `checkGraze(0,0,10, 55,0,50)` | 75 | 60 | 55 | `false` |
+| Same position | `checkGraze(0,0,10, 0,0,50)` | 75 | 60 | 0 | `false` |
+| Just outside graze | `checkGraze(0,0,10, 76,0,50)` | 75 | 60 | 76 | `false` |
+| Diagonal in zone | `checkGraze(0,0,10, 50,50,60)` | 90 | 70 | ~70.7 | `true` |
 
-## Section 33 — `generateFractureLines` integration with `getFractureLineCount`
-
-- For a 12-vertex polygon (simulate `generateAsteroidVerts` output by building a regular 12-gon at radius 80):
-  - `generateFractureLines(verts12, getFractureLineCount(0))` returns exactly 3 lines.
-  - `generateFractureLines(verts12, getFractureLineCount(1))` returns exactly 2 lines.
-  - `generateFractureLines(verts12, getFractureLineCount(2))` returns exactly 1 line.
-- All coords are finite numbers (use `Number.isFinite`).
+**Boundary note:** The condition uses `>= collR^2` (inclusive), so a bullet at exactly
+`dist == collR` returns `true` (grazing the surface, not yet a full collision).
 
 ---
 
-## Constraint Checklist
+### No Other New Unit Tests Required
 
-- DO NOT test `spawnDustCloud` directly — it mutates the module-level `particles` array.
-- DO NOT test `drawCrackingAsteroid` or `drawFractureLines` — they require a canvas `ctx`.
-- DO NOT test `playCrackSound` or `playSplitSound` — they require `AudioContext`.
-- DO NOT test `updateAsteroidsList` crack completion — it mutates global `asteroids`.
-- DO NOT assert on the exact `p1`/`p2` values from `generateFractureLines` (they are random); only assert structure, type, and bounds.
+- `makeBulletTrailSegs` — depends on `BULLET_TRAIL_SEG_LIFE` constant; no stateful side
+  effects worth isolating; not exported.
+- `spawnImpactSparks`, `spawnGrazeGlow` — write to module-level mutable arrays; not exported.
+- `updateImpactSparks`, `updateGrazeGlows`, `checkShipGraze` — read/write module state; not exported.
+- Audio functions (`playImpactTick`, `playGrazeZing`) — AudioContext-dependent; not exported.
+- Draw functions — Canvas Context-dependent; not exported.

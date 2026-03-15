@@ -147,6 +147,40 @@ const SPLIT_SOUND_FREQ          = 400;
 const SPLIT_SOUND_GAIN          = 0.06;
 const IRON_FRACTURE_ALPHAS      = [0.3, 0.6];
 
+// Feature 009 — Bullet Trail and Impact Sparks
+const BULLET_TRAIL_SEG_LIFE         = 0.2;
+const BULLET_TRAIL_SEG_MAX          = 8;
+const BULLET_TRAIL_SEG_ALPHA_START  = 0.6;
+const BULLET_TRAIL_LINE_WIDTH       = 1.5;
+const BULLET_TRAIL_COLOR_PLAYER     = '#00CCFF';
+const BULLET_TRAIL_COLOR_UFO        = '#FF4444';
+const IMPACT_SPARK_COUNT            = 8;
+const IMPACT_SPARK_LIFE             = 0.15;
+const IMPACT_SPARK_SPEED_MIN        = 100;
+const IMPACT_SPARK_SPEED_MAX        = 200;
+const IMPACT_SPARK_LEN_MIN          = 6;
+const IMPACT_SPARK_LEN_MAX          = 12;
+const IMPACT_SPARK_CONE             = Math.PI / 3;
+const IMPACT_SPARK_COLOR_ASTEROID   = '#FFD700';
+const IMPACT_SPARK_COLOR_UFO        = '#44FF88';
+const IMPACT_SPARK_POOL_SIZE        = 80;
+const IMPACT_SPARK_WHITE_THRESHOLD  = 0.016;
+const IMPACT_TICK_DURATION          = 0.015;
+const IMPACT_TICK_GAIN              = 0.05;
+const IMPACT_TICK_FREQ_ASTEROID     = 1800;
+const IMPACT_TICK_FREQ_UFO          = 2200;
+const GRAZE_CHECK_MULT              = 1.5;
+const GRAZE_RING_LIFE               = 0.2;
+const GRAZE_RING_ASTEROID_EXTRA     = 10;
+const GRAZE_RING_SHIP_RADIUS        = 25;
+const GRAZE_RING_ASTEROID_ALPHA     = 0.5;
+const GRAZE_RING_SHIP_ALPHA         = 0.3;
+const GRAZE_COOLDOWN                = 1.0;
+const GRAZE_ZING_FREQ_START         = 1000;
+const GRAZE_ZING_FREQ_END           = 2000;
+const GRAZE_ZING_DURATION           = 0.06;
+const GRAZE_ZING_GAIN               = 0.04;
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -190,6 +224,13 @@ let killFlashRings = [];
 let afterimageLines = [];
 let killComboTimer = 0;
 let killComboBonus = 0;
+
+let impactSparks = [];
+let impactSparksHead = 0;
+let grazeGlows = [];
+let grazeAsteroidCooldowns = new Map();
+let orphanedBulletTrailSegs = [];
+let _asteroidIdCounter = 0;
 
 // =============================================================================
 // Audio
@@ -400,6 +441,27 @@ function playSplitSound() {
     playNoiseBandpass(SPLIT_SOUND_DURATION, SPLIT_SOUND_GAIN, SPLIT_SOUND_FREQ);
 }
 
+function playImpactTick(freq) {
+    playTone(freq, 'triangle', IMPACT_TICK_DURATION, IMPACT_TICK_GAIN);
+}
+
+function playGrazeZing() {
+    if (!audioCtx) return;
+    try {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(GRAZE_ZING_FREQ_START, audioCtx.currentTime);
+        osc.frequency.linearRampToValueAtTime(GRAZE_ZING_FREQ_END, audioCtx.currentTime + GRAZE_ZING_DURATION);
+        gain.gain.value = GRAZE_ZING_GAIN;
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + GRAZE_ZING_DURATION);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + GRAZE_ZING_DURATION);
+    } catch (_) {}
+}
+
 function playKillFlashPing() {
     playTone(
         KILL_FLASH_PING_FREQ_MIN + Math.random() * (KILL_FLASH_PING_FREQ_MAX - KILL_FLASH_PING_FREQ_MIN),
@@ -569,6 +631,36 @@ function getIronFractureAlpha(hp) {
 }
 
 /**
+ * Interpolate bullet trail color from white (#FFFFFF) to target color at ratio t.
+ * @param {boolean} isUFO  true → target #FF4444; false → target #00CCFF
+ * @param {number}  t      0 = white (fresh), 1 = full target color
+ * @returns {string} lowercase hex color '#rrggbb'
+ */
+function getBulletTrailColor(isUFO, t) {
+    // Clamp t to [0, 1] and guard against NaN to prevent corrupt hex output.
+    const tc  = (isNaN(t) || t < 0) ? 0 : (t > 1 ? 1 : t);
+    const hex = isUFO ? BULLET_TRAIL_COLOR_UFO : BULLET_TRAIL_COLOR_PLAYER;
+    const tr  = parseInt(hex.slice(1, 3), 16);
+    const tg  = parseInt(hex.slice(3, 5), 16);
+    const tb  = parseInt(hex.slice(5, 7), 16);
+    const r   = Math.round(255 + (tr - 255) * tc);
+    const g   = Math.round(255 + (tg - 255) * tc);
+    const b   = Math.round(255 + (tb - 255) * tc);
+    return '#' + [r, g, b].map(c => c.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Returns true when the ship is in the graze zone around an asteroid:
+ * inside GRAZE_CHECK_MULT * ar but outside (shipR + ar).
+ */
+function checkGraze(shipX, shipY, shipR, ax, ay, ar) {
+    // A non-positive asteroid radius is nonsensical; reject immediately.
+    if (ar <= 0) return false;
+    const dist2 = (shipX - ax) ** 2 + (shipY - ay) ** 2;
+    return dist2 < (GRAZE_CHECK_MULT * ar) ** 2 && dist2 >= (shipR + ar) ** 2;
+}
+
+/**
  * Construct a new asteroid object. vx/vy are optional; random velocity used if omitted.
  * @param {string} [type='normal'] - 'normal' | 'crystal' | 'volatile' | 'iron'
  */
@@ -600,7 +692,8 @@ function makeAsteroid(x, y, sizeIndex, vx, vy, type = 'normal') {
         flashTimer: 0,
         fractureLines,
         cracking: false,
-        crackTimer: 0
+        crackTimer: 0,
+        id: ++_asteroidIdCounter
     };
 }
 
@@ -1143,9 +1236,47 @@ function spawnKillFlashVFX(x, y, sizeIndex, verts, angle) {
     playKillFlashPing();
 }
 
+function spawnImpactSparks(x, y, bvx, bvy, isUFO) {
+    const baseAngle = Math.atan2(-bvy, -bvx);
+    for (let i = 0; i < IMPACT_SPARK_COUNT; i++) {
+        const angle = baseAngle + (Math.random() - 0.5) * 2 * IMPACT_SPARK_CONE;
+        const speed = IMPACT_SPARK_SPEED_MIN + Math.random() * (IMPACT_SPARK_SPEED_MAX - IMPACT_SPARK_SPEED_MIN);
+        const len   = IMPACT_SPARK_LEN_MIN + Math.random() * (IMPACT_SPARK_LEN_MAX - IMPACT_SPARK_LEN_MIN);
+        const s     = impactSparks[impactSparksHead % IMPACT_SPARK_POOL_SIZE];
+        impactSparksHead++;
+        s.x = x; s.y = y;
+        s.vx = Math.cos(angle) * speed; s.vy = Math.sin(angle) * speed;
+        s.life = IMPACT_SPARK_LIFE; s.maxLife = IMPACT_SPARK_LIFE;
+        s.len = len; s.angle = angle; s.isUFO = isUFO;
+    }
+}
+
+function spawnGrazeGlow(ax, ay, ar, sx, sy) {
+    grazeGlows.push({
+        x: ax, y: ay,
+        radius: ar + GRAZE_RING_ASTEROID_EXTRA,
+        life: GRAZE_RING_LIFE, maxLife: GRAZE_RING_LIFE,
+        maxAlpha: GRAZE_RING_ASTEROID_ALPHA
+    });
+    grazeGlows.push({
+        x: sx, y: sy,
+        radius: GRAZE_RING_SHIP_RADIUS,
+        life: GRAZE_RING_LIFE, maxLife: GRAZE_RING_LIFE,
+        maxAlpha: GRAZE_RING_SHIP_ALPHA
+    });
+}
+
 // =============================================================================
 // UFO
 // =============================================================================
+
+function makeBulletTrailSegs() {
+    const segs = [];
+    for (let i = 0; i < BULLET_TRAIL_SEG_MAX; i++) {
+        segs.push({ x1: 0, y1: 0, x2: 0, y2: 0, life: 0, maxLife: BULLET_TRAIL_SEG_LIFE, isUFO: false });
+    }
+    return segs;
+}
 
 function makeUFOVerts() {
     const verts = [];
@@ -1218,11 +1349,30 @@ function updateUFO(dt) {
             x: ufo.x, y: ufo.y,
             vx: Math.cos(fireAngle) * UFO_BULLET_SPEED,
             vy: Math.sin(fireAngle) * UFO_BULLET_SPEED,
-            life: BULLET_LIFE
+            life: BULLET_LIFE,
+            prevX: ufo.x, prevY: ufo.y, isUFO: true,
+            trailSegs: makeBulletTrailSegs(), trailSegHead: 0
         });
     }
 
+    // Collect trail segs from UFO bullets expiring this frame
+    for (const b of ufo.bullets) {
+        if (b.life - dt <= 0 && b.trailSegs) {
+            for (const seg of b.trailSegs) {
+                if (seg.life > 0) orphanedBulletTrailSegs.push({ ...seg, isUFO: true });
+            }
+        }
+    }
     ufo.bullets = updateBullets(ufo.bullets, dt, WIDTH, HEIGHT);
+    for (const b of ufo.bullets) {
+        if (!b.trailSegs) continue;
+        const seg = b.trailSegs[b.trailSegHead % 8];
+        seg.x1 = b.prevX; seg.y1 = b.prevY; seg.x2 = b.x; seg.y2 = b.y;
+        seg.life = BULLET_TRAIL_SEG_LIFE; seg.maxLife = BULLET_TRAIL_SEG_LIFE; seg.isUFO = b.isUFO;
+        b.trailSegHead++;
+        b.prevX = b.x; b.prevY = b.y;
+        b.trailSegs.forEach(s => { if (s.life > 0) s.life -= dt; });
+    }
 }
 
 // =============================================================================
@@ -1245,6 +1395,11 @@ function startGame() {
     ship = createShip();
     spawnAsteroids(nextLevelAsteroidCount(level), 0, ship.x, ship.y);
     killFlashRings = []; afterimageLines = []; killComboTimer = 0; killComboBonus = 0;
+    impactSparks.forEach(s => { s.life = 0; });
+    impactSparksHead = 0;
+    grazeGlows = [];
+    grazeAsteroidCooldowns = new Map();
+    orphanedBulletTrailSegs = [];
 }
 
 function resetAttract() {
@@ -1259,6 +1414,11 @@ function resetAttract() {
     shakeIntensity   = 0;
     impactFlashTimer = 0;
     killFlashRings = []; afterimageLines = []; killComboTimer = 0; killComboBonus = 0;
+    impactSparks.forEach(s => { s.life = 0; });
+    impactSparksHead = 0;
+    grazeGlows = [];
+    grazeAsteroidCooldowns = new Map();
+    orphanedBulletTrailSegs = [];
     if (saucerInt) stopSaucerSound();
     spawnAttractAsteroids();
 }
@@ -1318,6 +1478,15 @@ function init() {
     explosionRings = [];
     bulletTrailTick = 0;
 
+    impactSparks = [];
+    for (let i = 0; i < IMPACT_SPARK_POOL_SIZE; i++) {
+        impactSparks.push({ x: 0, y: 0, vx: 0, vy: 0, life: 0, maxLife: IMPACT_SPARK_LIFE, len: 0, angle: 0, isUFO: false });
+    }
+    impactSparksHead = 0;
+    grazeGlows = [];
+    grazeAsteroidCooldowns = new Map();
+    orphanedBulletTrailSegs = [];
+
     lastTime = performance.now();
     requestAnimationFrame(loop);
 }
@@ -1356,6 +1525,7 @@ function update(dt) {
     updateTrailPool(dt);
     updateExplosionRings(dt);
     updateKillFlashVFX(dt);
+    updateImpactSparks(dt); updateGrazeGlows(dt); checkShipGraze(dt);
     updatePowerUpsGame(dt);
     checkCollisions();
 
@@ -1430,7 +1600,12 @@ function updateShip(dt) {
     if (keys['Space'] && !spaceWasDown) {
         if (canFire(bullets, getMaxBullets(ship.activePowerUp))) {
             if (ship.activePowerUp && ship.activePowerUp.type === 'spreadshot') {
-                bullets.push(...getSpreadShotBullets(ship.x, ship.y, ship.vx, ship.vy, ship.angle));
+                const spreadBullets = getSpreadShotBullets(ship.x, ship.y, ship.vx, ship.vy, ship.angle).map(b => ({
+                    ...b,
+                    prevX: ship.x, prevY: ship.y, isUFO: false,
+                    trailSegs: makeBulletTrailSegs(), trailSegHead: 0
+                }));
+                bullets.push(...spreadBullets);
             } else {
                 const noseX = ship.x + Math.cos(ship.angle) * SHIP_SIZE;
                 const noseY = ship.y + Math.sin(ship.angle) * SHIP_SIZE;
@@ -1438,7 +1613,9 @@ function updateShip(dt) {
                     x: noseX, y: noseY,
                     vx: ship.vx + Math.cos(ship.angle) * BULLET_SPEED,
                     vy: ship.vy + Math.sin(ship.angle) * BULLET_SPEED,
-                    life: BULLET_LIFE
+                    life: BULLET_LIFE,
+                    prevX: ship.x, prevY: ship.y, isUFO: false,
+                    trailSegs: makeBulletTrailSegs(), trailSegHead: 0
                 });
             }
             playFireSound();
@@ -1474,10 +1651,28 @@ function updateAsteroidsList(dt) {
 
 function updateBulletsInGame(dt) {
     bulletTrailTick++;
+    // Collect trail segs from player bullets expiring this frame
+    for (const b of bullets) {
+        if (b.life - dt <= 0 && b.trailSegs) {
+            for (const seg of b.trailSegs) {
+                if (seg.life > 0) orphanedBulletTrailSegs.push({ ...seg, isUFO: b.isUFO });
+            }
+        }
+    }
     bullets = updateBullets(bullets, dt, WIDTH, HEIGHT);
     if (bulletTrailTick % 2 === 0) {
         for (const b of bullets) spawnBulletTrail(b);
     }
+    for (const b of bullets) {
+        if (!b.trailSegs) continue;
+        const seg = b.trailSegs[b.trailSegHead % 8];
+        seg.x1 = b.prevX; seg.y1 = b.prevY; seg.x2 = b.x; seg.y2 = b.y;
+        seg.life = BULLET_TRAIL_SEG_LIFE; seg.maxLife = BULLET_TRAIL_SEG_LIFE; seg.isUFO = b.isUFO;
+        b.trailSegHead++;
+        b.prevX = b.x; b.prevY = b.y;
+        b.trailSegs.forEach(s => { if (s.life > 0) s.life -= dt; });
+    }
+    orphanedBulletTrailSegs = orphanedBulletTrailSegs.filter(s => { s.life -= dt; return s.life > 0; });
 }
 
 function updateParticles(dt) {
@@ -1520,6 +1715,38 @@ function updateKillFlashVFX(dt) {
     for (let i = afterimageLines.length - 1; i >= 0; i--) {
         afterimageLines[i].timer += dt;
         if (afterimageLines[i].timer >= AFTERIMAGE_HOLD + AFTERIMAGE_SHRINK) afterimageLines.splice(i, 1);
+    }
+}
+
+function updateImpactSparks(dt) {
+    for (const s of impactSparks) {
+        if (s.life > 0) {
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.life -= dt;
+        }
+    }
+}
+
+function updateGrazeGlows(dt) {
+    grazeGlows.forEach(g => { g.life -= dt; });
+    grazeGlows = grazeGlows.filter(g => g.life > 0);
+}
+
+function checkShipGraze(dt) {
+    if (!ship || ship.dead || ship.invincibleTimer > 0) return;
+    grazeAsteroidCooldowns.forEach((t, id) => {
+        const next = t - dt;
+        if (next <= 0) grazeAsteroidCooldowns.delete(id);
+        else grazeAsteroidCooldowns.set(id, next);
+    });
+    for (const a of asteroids) {
+        if (a.cracking || grazeAsteroidCooldowns.has(a.id)) continue;
+        if (checkGraze(ship.x, ship.y, SHIP_SIZE * 0.5, a.x, a.y, a.radius * 0.85)) {
+            spawnGrazeGlow(a.x, a.y, a.radius, ship.x, ship.y);
+            playGrazeZing();
+            grazeAsteroidCooldowns.set(a.id, GRAZE_COOLDOWN);
+        }
     }
 }
 
@@ -1669,6 +1896,9 @@ function checkCollisions() {
                 playVolatileExplosion();
                 triggerShake(SHAKE_LARGE);
                 handleVolatileChainExplosion(a);
+                const impX = (b.x + a.x) / 2; const impY = (b.y + a.y) / 2;
+                spawnImpactSparks(impX, impY, b.vx, b.vy, false);
+                playImpactTick(IMPACT_TICK_FREQ_ASTEROID);
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -1678,6 +1908,9 @@ function checkCollisions() {
                 spawnIronSparks(a.x, a.y);
                 playIronHit();
                 triggerShake(SHAKE_SMALL);
+                const impX = (b.x + a.x) / 2; const impY = (b.y + a.y) / 2;
+                spawnImpactSparks(impX, impY, b.vx, b.vy, false);
+                playImpactTick(IMPACT_TICK_FREQ_ASTEROID);
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -1690,6 +1923,9 @@ function checkCollisions() {
                 playAsteroidExplosion();
                 triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 a.cracking = true; a.crackTimer = CRACK_ANIM_DURATION; playCrackSound();
+                const impX = (b.x + a.x) / 2; const impY = (b.y + a.y) / 2;
+                spawnImpactSparks(impX, impY, b.vx, b.vy, false);
+                playImpactTick(IMPACT_TICK_FREQ_ASTEROID);
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -1704,6 +1940,9 @@ function checkCollisions() {
                 // Guaranteed power-up drop
                 const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
                 powerups.push(makePowerUp(a.x, a.y, types[Math.floor(Math.random() * 4)]));
+                const impX = (b.x + a.x) / 2; const impY = (b.y + a.y) / 2;
+                spawnImpactSparks(impX, impY, b.vx, b.vy, false);
+                playImpactTick(IMPACT_TICK_FREQ_ASTEROID);
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -1720,6 +1959,9 @@ function checkCollisions() {
                     const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
                     powerups.push(makePowerUp(a.x, a.y, types[Math.floor(Math.random() * 4)]));
                 }
+                const impX = (b.x + a.x) / 2; const impY = (b.y + a.y) / 2;
+                spawnImpactSparks(impX, impY, b.vx, b.vy, false);
+                playImpactTick(IMPACT_TICK_FREQ_ASTEROID);
                 bullets.splice(bi, 1);
                 hit = true;
                 break;
@@ -1736,6 +1978,9 @@ function checkCollisions() {
             playAsteroidExplosion();
             triggerShake(SHAKE_UFO);
             stopSaucerSound();
+            const impX = (b.x + ufo.x) / 2; const impY = (b.y + ufo.y) / 2;
+            spawnImpactSparks(impX, impY, b.vx, b.vy, true);
+            playImpactTick(IMPACT_TICK_FREQ_UFO);
             ufo = null;
             bullets.splice(bi, 1);
             ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
@@ -1889,6 +2134,7 @@ function drawGame() {
 
     drawTrailParticles();
     drawExplosionRings();
+    drawBulletTrailSegs();
     for (const a of asteroids) drawAsteroid(a);
 
     // Ship bullets (white)
@@ -1911,7 +2157,9 @@ function drawGame() {
         for (const b of ufo.bullets) ctx.fillRect(b.x - 1, b.y - 1, 2, 2);
     }
 
+    drawGrazeGlows();
     drawParticles();
+    drawImpactSparks();
     for (const p of powerups) drawPowerUp(p);
     if (ship && !ship.dead && ship.activePowerUp && ship.activePowerUp.type === 'shield') {
         drawShieldBubble(ship);
@@ -2206,6 +2454,69 @@ function drawUFO(u) {
     ctx.restore();
 }
 
+function drawBulletTrailSegs() {
+    ctx.save();
+    ctx.lineWidth = BULLET_TRAIL_LINE_WIDTH;
+    const drawSeg = (seg) => {
+        if (seg.life <= 0) return;
+        const t     = 1 - (seg.life / seg.maxLife);
+        const color = getBulletTrailColor(seg.isUFO, t);
+        const alpha = BULLET_TRAIL_SEG_ALPHA_START * (seg.life / seg.maxLife);
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.lineTo(seg.x2, seg.y2);
+        ctx.stroke();
+    };
+    for (const b of bullets) {
+        if (b.trailSegs) for (const seg of b.trailSegs) drawSeg(seg);
+    }
+    if (ufo) {
+        for (const b of ufo.bullets) {
+            if (b.trailSegs) for (const seg of b.trailSegs) drawSeg(seg);
+        }
+    }
+    for (const seg of orphanedBulletTrailSegs) drawSeg(seg);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+}
+
+function drawGrazeGlows() {
+    ctx.save();
+    for (const g of grazeGlows) {
+        const t = g.life / g.maxLife;
+        ctx.globalAlpha = g.maxAlpha * t;
+        ctx.strokeStyle = '#FFFF44';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(g.x, g.y, g.radius, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+}
+
+function drawImpactSparks() {
+    ctx.save();
+    ctx.lineWidth = 1;
+    for (const s of impactSparks) {
+        if (s.life <= 0) continue;
+        const alpha = s.life / s.maxLife;
+        ctx.globalAlpha = alpha;
+        const color = s.life <= IMPACT_SPARK_WHITE_THRESHOLD
+            ? '#FFFFFF'
+            : (s.isUFO ? IMPACT_SPARK_COLOR_UFO : IMPACT_SPARK_COLOR_ASTEROID);
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(s.x + Math.cos(s.angle) * s.len, s.y + Math.sin(s.angle) * s.len);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+}
+
 function drawParticles() {
     for (const p of particles) {
         const alpha = Math.max(0, p.life / p.maxLife);
@@ -2496,6 +2807,8 @@ if (typeof module !== 'undefined') {
         addFireActivity,
         generateFractureLines,
         getFractureLineCount,
-        getIronFractureAlpha
+        getIronFractureAlpha,
+        getBulletTrailColor,
+        checkGraze,
     };
 }

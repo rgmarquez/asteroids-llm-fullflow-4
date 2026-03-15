@@ -35,6 +35,8 @@ const {
     generateFractureLines,
     getFractureLineCount,
     getIronFractureAlpha,
+    getBulletTrailColor,
+    checkGraze,
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -1319,6 +1321,104 @@ test('all coords are finite numbers', () => {
             assert.ok(Number.isFinite(line.p2.y), `si=${si} p2.y not finite`);
         }
     }
+});
+
+// ===== 34. getBulletTrailColor =====
+console.log('\n--- 34. getBulletTrailColor ---');
+
+test('player t=0 → #ffffff', () => {
+    assert.strictEqual(getBulletTrailColor(false, 0), '#ffffff');
+});
+
+test('player t=1 → #00ccff', () => {
+    assert.strictEqual(getBulletTrailColor(false, 1), '#00ccff');
+});
+
+test('UFO t=0 → #ffffff', () => {
+    assert.strictEqual(getBulletTrailColor(true, 0), '#ffffff');
+});
+
+test('UFO t=1 → #ff4444', () => {
+    assert.strictEqual(getBulletTrailColor(true, 1), '#ff4444');
+});
+
+test('player t=0.5 → #80e6ff', () => {
+    assert.strictEqual(getBulletTrailColor(false, 0.5), '#80e6ff');
+});
+
+test('UFO t=0.5 → #ffa2a2', () => {
+    assert.strictEqual(getBulletTrailColor(true, 0.5), '#ffa2a2');
+});
+
+test('format: length 7 and starts with #', () => {
+    const r = getBulletTrailColor(false, 0.25);
+    assert.strictEqual(r.length, 7);
+    assert.strictEqual(r[0], '#');
+});
+
+test('PDA: t=-0.5 (below range) → length 7 and starts with #', () => {
+    const r = getBulletTrailColor(false, -0.5);
+    assert.strictEqual(r.length, 7);
+    assert.strictEqual(r[0], '#');
+});
+
+test('PDA: t=1.5 (above range) → length 7 and starts with #', () => {
+    const r = getBulletTrailColor(false, 1.5);
+    assert.strictEqual(r.length, 7);
+    assert.strictEqual(r[0], '#');
+});
+
+test('PDA: t=NaN → length 7 and starts with #', () => {
+    const r = getBulletTrailColor(false, NaN);
+    assert.strictEqual(r.length, 7);
+    assert.strictEqual(r[0], '#');
+});
+
+// ===== 35. checkGraze =====
+console.log('\n--- 35. checkGraze ---');
+
+test('too far: dist=100, grazeR=75 → false', () => {
+    assert.strictEqual(checkGraze(0, 0, 10, 100, 0, 50), false);
+});
+
+test('in graze zone: dist=70, grazeR=75, collR=60 → true', () => {
+    assert.strictEqual(checkGraze(0, 0, 10, 70, 0, 50), true);
+});
+
+test('exact collision boundary: dist=60, collR=60 → true (inclusive >=)', () => {
+    assert.strictEqual(checkGraze(0, 0, 10, 60, 0, 50), true);
+});
+
+test('inside collision: dist=55, collR=60 → false', () => {
+    assert.strictEqual(checkGraze(0, 0, 10, 55, 0, 50), false);
+});
+
+test('same position: dist=0 → false', () => {
+    assert.strictEqual(checkGraze(0, 0, 10, 0, 0, 50), false);
+});
+
+test('just outside graze: dist=76, grazeR=75 → false', () => {
+    assert.strictEqual(checkGraze(0, 0, 10, 76, 0, 50), false);
+});
+
+test('diagonal in zone: (50,50), ar=60, shipR=10 → true', () => {
+    // dist ≈ 70.71, collR=70, grazeR=90 → in graze zone
+    assert.strictEqual(checkGraze(0, 0, 10, 50, 50, 60), true);
+});
+
+test('PDA: ar=0 (zero-radius asteroid) → false', () => {
+    // grazeR = 1.5*0 = 0; guard rejects immediately
+    assert.strictEqual(checkGraze(0, 0, 10, 1, 0, 0), false);
+});
+
+test('PDA: shipR=0 (zero-radius ship), dist=70, ar=50 → true', () => {
+    // grazeR=75, collR=50, dist=70 → in graze zone
+    assert.strictEqual(checkGraze(0, 0, 0, 70, 0, 50), true);
+});
+
+test('PDA: ar=-50 (negative radius) → false', () => {
+    // Negative asteroid radius is nonsensical; guard must return false
+    assert.strictEqual(checkGraze(0, 0, 10, 55, 0, -50), false);
 });
 
 // ===== Final Summary =====

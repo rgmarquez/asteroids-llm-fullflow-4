@@ -51,7 +51,7 @@ Starting from wave 3, asteroids may spawn as one of three special subtypes with 
 A pooled particle system (300-particle cap) adds visual feedback throughout gameplay:
 
 - **Ship Thrust Trail**: 3 orange/yellow particles emitted per frame while thrusting.
-- **Bullet Trails**: 1 white particle emitted every 2 frames along each bullet's path.
+- **Bullet Trails**: A comet-tail of colored trail segments follows each bullet (see [Bullet Ricochet Trails & Impact Sparks](#bullet-ricochet-trails--impact-sparks)).
 - **Asteroid Destruction Burst**: Grey-white particles on split/destroy — 10 (small), 20 (medium), 30 (large).
 - **Dust Cloud**: 8–15 dim grey particles linger at every asteroid destruction site, fading out over ~0.5 s.
 - **UFO Destruction Burst**: 25 green particles on UFO kill.
@@ -199,13 +199,56 @@ Destroying a medium or small asteroid has a 5% chance to drop a power-up at the 
 - The Shield bubble pulses visually; when it breaks it emits a cyan particle burst.
 - Power-ups do not appear during attract mode.
 
+## Bullet Ricochet Trails & Impact Sparks
+
+Bullets now carry persistent visual history and produce reactive effects on contact.
+
+### Bullet Comet Trails
+
+Each active bullet renders a series of fading trail segments behind it, producing a comet-tail effect.
+
+- Trail length scales with bullet velocity; older segments shrink and fade toward transparency.
+- Trail color is determined by `getBulletTrailColor()` (exported pure function) and varies by bullet source (ship vs. UFO).
+- Trails are purely visual and have no collision footprint.
+
+### Impact Sparks
+
+When a bullet destroys an asteroid or UFO, a directional spark burst fires at the point of contact.
+
+| Target            | Spark Count | Color          |
+|-------------------|-------------|----------------|
+| Small asteroid    | 6           | White/grey     |
+| Medium asteroid   | 10          | White/grey     |
+| Large asteroid    | 14          | White/grey     |
+| UFO               | 12          | Green/white    |
+
+- Sparks radiate outward from the impact normal, then fade and shrink over ~0.2 s.
+- Governed by the existing 300-particle pool; sparks share capacity with other particle effects.
+
+### Graze Glow
+
+When an asteroid passes within the graze threshold of the ship without making contact, a brief glow pulses around the ship.
+
+- Detected by `checkGraze()` (exported pure function); triggers once per asteroid pass.
+- Glow color: amber/yellow, radius ~20 px beyond the ship hull, duration ~0.25 s.
+- Purely cosmetic; does not affect shield state or scoring.
+
+### Audio
+
+| Event               | Sound                                                      |
+|---------------------|------------------------------------------------------------|
+| Bullet impact       | Short tick at **3 kHz**, 15 ms — fires on every asteroid/UFO hit |
+| Graze               | Rising zing sweep (**400→1200 Hz**, 80 ms) — fires once per graze event |
+
+---
+
 ## Running Tests
 
 ```bash
 node tests/game.test.js
 ```
 
-241 tests across all gameplay systems.
+261 tests across all gameplay systems.
 
 ## File Structure
 
