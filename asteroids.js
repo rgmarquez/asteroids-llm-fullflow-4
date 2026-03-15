@@ -48,6 +48,16 @@ const PARTICLE_SPEED_MIN = 50;
 const PARTICLE_SPEED_MAX = 200;
 const PARTICLE_COUNT     = 10;
 
+const SHAKE_LARGE           = 6;
+const SHAKE_MEDIUM          = 3;
+const SHAKE_SMALL           = 1;
+const SHAKE_UFO             = 5;
+const SHAKE_SHIP            = 10;
+const SHAKE_DECAY           = 0.15;   // 15% per frame
+const SHAKE_MIN             = 0.5;    // px; stop below this
+const IMPACT_FLASH_DURATION = 0.15;  // seconds
+const IMPACT_FLASH_ALPHA    = 0.3;   // starting opacity
+
 // =============================================================================
 // Mutable game state — NOT accessed by exported pure functions
 // =============================================================================
@@ -79,6 +89,9 @@ let lastTime     = 0;
 let gameOverTimer = 0;
 let blinkTimer   = 0;
 let spaceWasDown = false;   // one-shot guard for fire
+
+let shakeIntensity   = 0;
+let impactFlashTimer = 0;
 
 // =============================================================================
 // Audio
@@ -414,6 +427,24 @@ function getMaxBullets(activePowerUp) {
 }
 
 /**
+ * Decay shake intensity by SHAKE_DECAY each frame; clamp to 0 below SHAKE_MIN.
+ */
+function decayShakeIntensity(intensity) {
+    const next = intensity * (1 - SHAKE_DECAY);
+    return next < SHAKE_MIN ? 0 : next;
+}
+
+/**
+ * Calculate random shake offsets clamped to ±intensity. Returns {ox, oy}.
+ */
+function calcShakeOffset(intensity) {
+    if (!isFinite(intensity) || intensity <= 0) return { ox: 0, oy: 0 };
+    const ox = (Math.random() * 2 - 1) * intensity;
+    const oy = (Math.random() * 2 - 1) * intensity;
+    return { ox, oy };
+}
+
+/**
  * Build the 3-bullet spread shot array from the ship's current state.
  */
 function getSpreadShotBullets(sx, sy, svx, svy, angle) {
@@ -688,6 +719,8 @@ function startGame() {
     bullets    = [];
     particles  = [];
     powerups   = [];
+    shakeIntensity   = 0;
+    impactFlashTimer = 0;
     ufo        = null;
     ufoSpawnTimer = UFO_SPAWN_MIN + Math.random() * (UFO_SPAWN_MAX - UFO_SPAWN_MIN);
     ship = createShip();
@@ -703,6 +736,8 @@ function resetAttract() {
     powerups     = [];
     ufo          = null;
     ship         = null;
+    shakeIntensity   = 0;
+    impactFlashTimer = 0;
     if (saucerInt) stopSaucerSound();
     spawnAttractAsteroids();
 }
@@ -769,6 +804,9 @@ function update(dt) {
         updateAttract(dt);
         return;
     }
+
+    shakeIntensity   = decayShakeIntensity(shakeIntensity);
+    impactFlashTimer = Math.max(0, impactFlashTimer - dt);
 
     if (gameState === 'GAME_OVER') {
         gameOverTimer -= dt;
@@ -940,11 +978,21 @@ function collectPowerUp(pu) {
     playPowerUpCollect();
 }
 
+function triggerShake(newIntensity) {
+    shakeIntensity = Math.max(shakeIntensity, newIntensity);
+}
+
+function triggerImpactFlash() {
+    impactFlashTimer = IMPACT_FLASH_DURATION;
+}
+
 function killShip() {
     if (!ship || ship.dead) return;
     stopThrustSound();
     spawnShipExplosion(ship);
     playShipExplosion();
+    triggerShake(SHAKE_SHIP);
+    triggerImpactFlash();
     ship.dead      = true;
     ship.thrusting = false;
     ship.respawnTimer = RESPAWN_DELAY;
@@ -977,6 +1025,7 @@ function checkCollisions() {
                 score += getAsteroidScore(a.sizeIndex);
                 spawnAsteroidExplosion(a.x, a.y);
                 playAsteroidExplosion();
+                triggerShake([SHAKE_LARGE, SHAKE_MEDIUM, SHAKE_SMALL][a.sizeIndex]);
                 asteroids = splitAsteroid(a, asteroids);
                 if (shouldSpawnPowerUp(a.sizeIndex, Math.random())) {
                     const types = ['shield', 'rapidfire', 'spreadshot', 'extralife'];
@@ -994,6 +1043,7 @@ function checkCollisions() {
             score += getUFOScore(ufo.size);
             spawnAsteroidExplosion(ufo.x, ufo.y);
             playAsteroidExplosion();
+            triggerShake(SHAKE_UFO);
             stopSaucerSound();
             ufo = null;
             bullets.splice(bi, 1);
@@ -1105,6 +1155,14 @@ function draw() {
         drawGame();
         drawGameOver();
     }
+
+    if (impactFlashTimer > 0 && gameState !== 'ATTRACT') {
+        const alpha = (impactFlashTimer / IMPACT_FLASH_DURATION) * IMPACT_FLASH_ALPHA;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle   = '#fff';
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.globalAlpha = 1;
+    }
 }
 
 function drawAttract() {
@@ -1132,6 +1190,12 @@ function drawAttract() {
 }
 
 function drawGame() {
+    const raw = calcShakeOffset(shakeIntensity);
+    const ox = Math.max(-shakeIntensity, Math.min(shakeIntensity, raw.ox));
+    const oy = Math.max(-shakeIntensity, Math.min(shakeIntensity, raw.oy));
+    ctx.save();
+    ctx.translate(ox, oy);
+
     for (const a of asteroids) drawAsteroid(a);
 
     // Ship bullets (white)
@@ -1157,6 +1221,8 @@ function drawGame() {
         drawShieldBubble(ship);
     }
     drawHUD();
+
+    ctx.restore();
 }
 
 function drawGameOver() {
@@ -1440,6 +1506,8 @@ if (typeof module !== 'undefined') {
         updatePowerUps,
         shouldSpawnPowerUp,
         getMaxBullets,
-        getSpreadShotBullets
+        getSpreadShotBullets,
+        decayShakeIntensity,
+        calcShakeOffset
     };
 }

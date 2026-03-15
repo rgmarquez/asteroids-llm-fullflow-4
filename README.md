@@ -29,6 +29,14 @@ Then open [http://localhost:8100](http://localhost:8100) in your browser.
 - **UFOs**: Two types — large (inaccurate) and small (accurate/dangerous).
 - **Scoring**: Points are awarded for destroying asteroids and UFOs. Higher scores are rewarded for smaller targets.
 
+## Screen Shake & Impact Effects
+
+Collisions and explosions produce physical feedback:
+
+- **Screen Shake**: The canvas jolts on impact. Intensity (px) per event: large asteroid = 6, medium = 3, small = 1, UFO = 5, ship death = 10. Concurrent events use the higher value; shake decays 15 %/frame and stops below 0.5 px.
+- **Impact Flash**: A full-screen white flash (opacity 0.3 → 0, 150 ms) fires when the player's ship is destroyed.
+- Shake is suppressed during attract mode.
+
 ## Power-Ups
 
 Destroying a medium or small asteroid has a 5% chance to drop a power-up at the destruction point. Power-ups drift across the screen and despawn after 8 seconds if not collected.

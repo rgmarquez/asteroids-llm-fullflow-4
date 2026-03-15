@@ -20,7 +20,9 @@ const {
     updatePowerUps,
     shouldSpawnPowerUp,
     getMaxBullets,
-    getSpreadShotBullets
+    getSpreadShotBullets,
+    decayShakeIntensity,
+    calcShakeOffset
 } = require('../asteroids.js');
 
 let passed = 0;
@@ -566,6 +568,100 @@ test('ship velocity is added to bullet velocity', () => {
 });
 
 // ===== Summary =====
+console.log('\n=============================');
+console.log(`Results: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);
+
+// ===== 19. decayShakeIntensity =====
+console.log('\n--- decayShakeIntensity ---');
+
+test('intensity=10 → 8.5', () => {
+    assert.ok(Math.abs(decayShakeIntensity(10) - 8.5) < 1e-9, `got ${decayShakeIntensity(10)}`);
+});
+
+test('intensity=0 → 0 exactly', () => {
+    assert.strictEqual(decayShakeIntensity(0), 0);
+});
+
+test('intensity=1 → 0.85', () => {
+    assert.ok(Math.abs(decayShakeIntensity(1) - 0.85) < 1e-9, `got ${decayShakeIntensity(1)}`);
+});
+
+test('intensity=0.59 → > 0 (0.5015 > SHAKE_MIN)', () => {
+    assert.ok(decayShakeIntensity(0.59) > 0, `got ${decayShakeIntensity(0.59)}`);
+});
+
+test('intensity=0.588 → exactly 0 (0.4998 < SHAKE_MIN)', () => {
+    assert.strictEqual(decayShakeIntensity(0.588), 0);
+});
+
+test('intensity=0.5 → exactly 0 (0.425 < SHAKE_MIN)', () => {
+    assert.strictEqual(decayShakeIntensity(0.5), 0);
+});
+
+test('intensity=20 → 17', () => {
+    assert.ok(Math.abs(decayShakeIntensity(20) - 17) < 1e-9, `got ${decayShakeIntensity(20)}`);
+});
+
+test('30 successive decays from 10 converge to 0', () => {
+    let v = 10;
+    for (let i = 0; i < 30; i++) v = decayShakeIntensity(v);
+    assert.strictEqual(v, 0);
+});
+
+test('intensity=-5 → exactly 0', () => {
+    assert.strictEqual(decayShakeIntensity(-5), 0);
+});
+
+// ===== 20. calcShakeOffset =====
+console.log('\n--- calcShakeOffset ---');
+
+test('intensity=0 → {ox:0, oy:0}', () => {
+    const r = calcShakeOffset(0);
+    assert.strictEqual(r.ox, 0);
+    assert.strictEqual(r.oy, 0);
+});
+
+test('intensity=-5 → {ox:0, oy:0}', () => {
+    const r = calcShakeOffset(-5);
+    assert.strictEqual(r.ox, 0);
+    assert.strictEqual(r.oy, 0);
+});
+
+test('intensity=5, 100 iterations: |ox| ≤ 5 and |oy| ≤ 5', () => {
+    for (let i = 0; i < 100; i++) {
+        const r = calcShakeOffset(5);
+        assert.ok(Math.abs(r.ox) <= 5, `ox=${r.ox} out of range`);
+        assert.ok(Math.abs(r.oy) <= 5, `oy=${r.oy} out of range`);
+    }
+});
+
+test('intensity=10, 50 iterations: |ox| ≤ 10 and |oy| ≤ 10', () => {
+    for (let i = 0; i < 50; i++) {
+        const r = calcShakeOffset(10);
+        assert.ok(Math.abs(r.ox) <= 10, `ox=${r.ox} out of range`);
+        assert.ok(Math.abs(r.oy) <= 10, `oy=${r.oy} out of range`);
+    }
+});
+
+test('intensity=5 result has ox and oy properties', () => {
+    const r = calcShakeOffset(5);
+    assert.ok('ox' in r && 'oy' in r);
+});
+
+test('intensity=NaN → {ox:0, oy:0}', () => {
+    const r = calcShakeOffset(NaN);
+    assert.strictEqual(r.ox, 0);
+    assert.strictEqual(r.oy, 0);
+});
+
+test('intensity=undefined → {ox:0, oy:0}', () => {
+    const r = calcShakeOffset(undefined);
+    assert.strictEqual(r.ox, 0);
+    assert.strictEqual(r.oy, 0);
+});
+
+// ===== Final Summary =====
 console.log('\n=============================');
 console.log(`Results: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
